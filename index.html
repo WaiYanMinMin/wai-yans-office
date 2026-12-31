@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wai Yan's Office — Walkable 3D AI Agent Workspace</title>
+    <meta
+      name="description"
+      content="Walk around Wai Yan's cute 3D toy-diorama office, speak in English to command Google Antigravity AI agents, receive finished work by email at your Boss desk, and watch Barnaby do nothing."
+    />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%232EB89B'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E🏢%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <!-- 3D Three.js Canvas Mount -->
+    <main id="viewport" aria-label="Wai Yan's Office 3D Game World"></main>
+
+    <!-- Screen-reader live region fallback for ariaNotify() -->
+    <p class="visually-hidden">Screen reader announcements</p>
+    <div id="sr-live" class="visually-hidden" aria-live="assertive"></div>
+
+    <!-- Top-layer Notifications Region (popover="manual" per Modern Web Guidance) -->
+    <div id="toast-region" role="region" aria-label="Notifications">
+      <div id="email-toast" popover="manual" class="mail-toast">
+        <div class="mail-toast-icon" aria-hidden="true">✉️</div>
+        <div class="mail-toast-body">
+          <div id="toast-title" class="mail-toast-title">New Email at Your Office PC</div>
+          <div id="toast-sub" class="mail-toast-sub">Walk back to your desk to review the work!</div>
+        </div>
+        <button id="toast-open-btn" type="button" class="btn-chip btn-accent">Go to Desk</button>
+        <button
+          id="toast-close-btn"
+          type="button"
+          class="icon-close-btn"
+          popovertarget="email-toast"
+          popovertargetaction="hide"
+          aria-label="Close notification"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <!-- Floating HUD Layer (Hides cleanly in Cinema Mode for social recording) -->
+    <header id="hud-top" class="hud-top">
+      <div class="hud-group hud-brand-card">
+        <h1 class="brand-title">Wai Yan's Office</h1>
+        <button id="btn-connection" type="button" class="status-pill status-demo" title="Configure Antigravity Connection">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-label">Social Demo Mode</span>
+        </button>
+      </div>
+
+      <nav class="hud-group camera-bar" aria-label="Camera Presets">
+        <button type="button" class="cam-btn active" data-cam="follow" title="Follow Boss (1)">1 Follow</button>
+        <button type="button" class="cam-btn" data-cam="overview" title="Wide Office View (2)">2 Office</button>
+        <button type="button" class="cam-btn cam-barnaby" data-cam="barnaby" title="Slacker Cam on Barnaby (3)">
+          3 Barnaby Cam
+        </button>
+        <button type="button" class="cam-btn" data-cam="boss" title="Boss Desk View (4)">4 Boss Desk</button>
+      </nav>
+
+      <div class="hud-group hud-actions">
+        <button id="btn-inbox" type="button" class="action-btn mail-btn" title="Open Boss Email Inbox (M)">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="3" />
+            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+          </svg>
+          <span>Boss Mail</span>
+          <span id="mail-badge" class="mail-badge" hidden>0</span>
+        </button>
+        <button id="btn-audio" type="button" class="action-btn icon-only" title="Toggle Voice & Sound Effects" aria-label="Toggle Voice and Sound Effects" aria-pressed="true">
+          <svg id="icon-audio-on" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <svg id="icon-audio-off" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="23" y1="9" x2="17" y2="15" />
+            <line x1="17" y1="9" x2="23" y2="15" />
+          </svg>
+        </button>
+        <button id="btn-cinema" type="button" class="action-btn" title="Clean Recording Mode (Press H)">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" />
+            <rect x="2" y="6" width="14" height="12" rx="2" />
+          </svg>
+          <span>Clean HUD</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Right-side Quick Walk Roster -->
+    <aside id="hud-roster" class="hud-roster" aria-label="Office Team Directory">
+      <div class="roster-heading">Walk To</div>
+      <div id="roster-list" class="roster-list"></div>
+      <button id="btn-walk-boss" type="button" class="roster-item roster-boss">
+        <span class="roster-dot" style="background: #3B6EA5"></span>
+        <span class="roster-meta">
+          <strong>Wai Yan's Desk</strong>
+          <small>Check AI emails</small>
+        </span>
+      </button>
+      <div class="controls-hint">
+        <span><kbd>WASD</kbd> Walk</span>
+        <span><kbd>Click</kbd> Move/Talk</span>
+        <span><kbd>Right-Drag</kbd> Orbit</span>
+        <span><kbd>H</kbd> Record HUD</span>
+      </div>
+    </aside>
+
+    <!-- Cinema Mode subtle exit pill (only visible when Clean HUD is active) -->
+    <button id="btn-exit-cinema" type="button" class="cinema-exit-pill" hidden>
+      Exit Clean HUD (<kbd>H</kbd>)
+    </button>
+
+    <!-- Bottom Stack: Subtitles + Proximity Prompt + Voice Command Dock (flex-stacked = zero overlap!) -->
+    <section id="hud-bottom" class="hud-bottom" aria-label="Agent Interaction">
+      <!-- Cinematic Comic Subtitle Bar (Always visible, even in Clean HUD for social media!) -->
+      <div id="subtitle-bar" class="subtitle-bar" hidden>
+        <span id="subtitle-speaker" class="subtitle-speaker">Boss</span>
+        <span id="subtitle-text" class="subtitle-text"></span>
+      </div>
+
+      <!-- Compact Proximity Callout when standing near Boss Desk or an Agent before opening dock -->
+      <div id="proximity-pill" class="proximity-pill" hidden>
+        <span id="proximity-text">Near Byte</span>
+        <button id="btn-proximity-action" type="button" class="btn-chip btn-primary">
+          <kbd>E</kbd> <span id="proximity-btn-label">Talk</span>
+        </button>
+      </div>
+
+      <!-- Expanded Agent Voice & Command Dock -->
+      <div id="agent-dock" class="agent-dock" hidden>
+        <div class="dock-header">
+          <div class="dock-agent-info">
+            <span id="dock-dot" class="dock-dot"></span>
+            <div>
+              <div class="dock-name-row">
+                <strong id="dock-name">Byte</strong>
+                <span id="dock-role" class="dock-role">Full-Stack Engineer</span>
+              </div>
+              <div id="dock-status" class="dock-status">Ready for English voice or text orders</div>
+            </div>
+          </div>
+          <button id="btn-close-dock" type="button" class="icon-close-btn" aria-label="Close interaction panel">✕</button>
+        </div>
+
+        <div id="quick-prompts" class="quick-prompts"></div>
+
+        <form id="command-form" class="command-row">
+          <button id="btn-mic" type="button" class="mic-btn" title="Speak in English (Space)">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            <span id="mic-label">Speak</span>
+            <span class="mic-waves" aria-hidden="true"><i></i><i></i><i></i></span>
+          </button>
+          <input
+            id="command-input"
+            type="text"
+            class="command-input"
+            placeholder="Speak in English or type a task for this agent..."
+            autocomplete="off"
+          />
+          <button type="submit" class="send-btn">Assign</button>
+        </form>
+        <div id="voice-feedback" class="voice-feedback" hidden></div>
+      </div>
+    </section>
+
+    <!-- Boss Office Desktop Email Client Modal (<dialog> per Modern Web Guidance) -->
+    <dialog id="inbox-dialog" closedby="any" aria-labelledby="inbox-title" class="office-dialog inbox-dialog">
+      <div class="dialog-chrome">
+        <div class="chrome-left">
+          <span class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <h1 id="inbox-title" class="dialog-title">Wai Yan's PC — Antigravity Mail</h1>
+        </div>
+        <div class="chrome-right">
+          <span id="inbox-count-pill" class="count-pill">0 messages</span>
+          <form method="dialog">
+            <button type="submit" class="icon-close-btn" aria-label="Close Boss Mail">✕</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="inbox-layout">
+        <div id="inbox-list" class="inbox-list" role="listbox" aria-label="Completed AI Work Emails"></div>
+        <div id="inbox-detail" class="inbox-detail">
+          <div class="inbox-empty">
+            <div class="empty-envelope" aria-hidden="true">📬</div>
+            <h2>No Work Emails Yet</h2>
+            <p>
+              Walk up to <strong>Byte</strong>, <strong>Mochi</strong>, or <strong>Professor Pip</strong> and speak a
+              command in English. Go sit back at your Boss desk and their finished work will arrive right here!
+            </p>
+            <p class="empty-tip">(P.S. Don't expect any emails from Barnaby. He does literally nothing.)</p>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Antigravity Connection & Creator Settings Modal -->
+    <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title" class="office-dialog settings-dialog">
+      <div class="dialog-chrome">
+        <h1 id="settings-title" class="dialog-title">Connect to Google Antigravity</h1>
+        <form method="dialog">
+          <button type="submit" class="icon-close-btn" aria-label="Close Settings">✕</button>
+        </form>
+      </div>
+
+      <div class="settings-body">
+        <div id="settings-status-banner" class="settings-banner">
+          <strong id="settings-mode-title">Built-in Social Demo Mode</strong>
+          <p id="settings-mode-desc">
+            Great for immediate testing & social media recording! Connect the local Python bridge below to command real
+            Google Antigravity agents on your actual project files.
+          </p>
+        </div>
+
+        <form id="settings-form" class="settings-form">
+          <label class="field-label" for="input-bridge-url">Local Antigravity Bridge URL</label>
+          <div class="field-row">
+            <input
+              id="input-bridge-url"
+              type="url"
+              class="text-input"
+              value="http://127.0.0.1:8765"
+              placeholder="http://127.0.0.1:8765"
+            />
+            <button id="btn-test-bridge" type="submit" class="btn-chip btn-primary">Connect</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="chk-force-demo" type="checkbox" />
+            <span>Stay in Social Demo Mode (instant scripted work & zero API tokens spent)</span>
+          </label>
+        </form>
+
+        <div class="setup-box">
+          <div class="setup-box-header">
+            <strong>Run Live Antigravity Bridge Locally</strong>
+            <button id="btn-copy-setup" type="button" class="btn-chip">Copy Command</button>
+          </div>
+          <pre id="setup-cmd" class="code-block">pip install -r server/requirements.txt google-antigravity
+export GEMINI_API_KEY="your_api_key_here"
+python3 server/antigravity_bridge.py --workspace /path/to/your/repo --allow-write</pre>
+          <p class="setup-note">
+            Also auto-detects the <code>agy</code> Antigravity CLI if installed. Barnaby the Slacker is hardcoded to
+            never burn tokens—even in Live Mode!
+          </p>
+        </div>
+
+        <div class="creator-extras">
+          <strong>Social Media Recording Helpers</strong>
+          <div class="creator-btn-row">
+            <button id="btn-trigger-snore" type="button" class="btn-chip">😴 Make Barnaby Snore</button>
+            <button id="btn-trigger-demo-mail" type="button" class="btn-chip">✉️ Trigger Sample Email</button>
+            <button id="btn-jump-barnaby" type="button" class="btn-chip">🎥 Zoom on Barnaby</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
