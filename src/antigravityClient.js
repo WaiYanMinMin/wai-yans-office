@@ -1006,6 +1006,8 @@ export class AntigravityClient {
           highlights: design.highlights,
           images: design.images,
           palette: design.palette,
+          desktopSvg: design.desktopSvg,
+          mobileSvg: design.mobileSvg,
           deliverable: design.deliverable,
           files: design.files,
           backend: `Live Gemini (${design.model})`,
@@ -1142,7 +1144,14 @@ export class AntigravityClient {
             prompt: email.prompt,
             stage: 'development',
             isLiveGemini: useLiveGemini,
-            design: { title: email.projectTitle, images: email.images, palette: email.palette, deliverable: email.deliverable },
+            design: {
+              title: email.projectTitle,
+              images: email.images,
+              palette: email.palette,
+              desktopSvg: email.desktopSvg || '',
+              mobileSvg: email.mobileSvg || '',
+              deliverable: email.deliverable,
+            },
           };
           this.projects.set(pid, proj);
           this.activeProjectId = pid;

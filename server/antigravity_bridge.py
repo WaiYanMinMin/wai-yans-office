@@ -772,12 +772,21 @@ async def _gemini_json_call(
     return None, None
 
 
-async def _gemini_text_call(system_instruction: str, user_prompt: str, max_tokens: int = 32768) -> Tuple[Optional[str], Optional[str]]:
+async def _gemini_text_call(
+    system_instruction: str,
+    user_prompt: str,
+    max_tokens: int = 32768,
+    temperature: float = 0.45,
+    extra_parts: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
     """Call Gemini REST API returning raw text (ideal for full HTML documents without JSON escaping)."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None, None
     models = [CHAT_MODEL] + [m for m in FALLBACK_MODELS if m != CHAT_MODEL]
+    user_parts: List[Dict[str, Any]] = [{"text": user_prompt}]
+    if extra_parts:
+        user_parts.extend(extra_parts)
     for model in models:
         try:
             url = (
@@ -786,9 +795,9 @@ async def _gemini_text_call(system_instruction: str, user_prompt: str, max_token
             )
             body = {
                 "systemInstruction": {"parts": [{"text": system_instruction}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "contents": [{"role": "user", "parts": user_parts}],
                 "generationConfig": {
-                    "temperature": 0.75,
+                    "temperature": temperature,
                     "maxOutputTokens": max_tokens,
                 },
             }
@@ -962,9 +971,10 @@ async def _run_design_stage(
         await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": f"🎨 Painting custom UI mockups ({CHAT_MODEL})...", "progress": 42})
         sys_inst = (
             f"You are Mochi, Lead UI/UX Designer at Wai Yan's Office.\n{_OFFICE_LORE}\n"
-            "Design BESPOKE, visually rich, 100% faithful UI mockup pictures for the Boss's exact request. "
+            "Design BESPOKE, visually rich, 100% faithful UI mockup pictures AND an exact implementation blueprint for Byte (Full-Stack Dev) to code pixel-faithfully. "
             "If the Boss asked for team selfies or office characters, draw cute stylized vector portraits inside the SVG! "
             "Never use external image URLs in SVG—only inline shapes, gradients, paths, text, and emojis.\n"
+            "Make designSpec a STRICT developer contract listing: exact CSS :root hex variables matching your SVG, typography & border-radius style, exact top-to-bottom section order (navbar links, hero composition/headline/CTAs, card grids, footer), and interactive behaviors.\n"
             "Return ONLY valid JSON: {\n"
             '  "title": string, "summary": string, "highlights": [string, string, string, string],\n'
             '  "palette": [{"name": string, "hex": "#RRGGBB"}],\n'
@@ -984,10 +994,12 @@ async def _run_design_stage(
             files: List[str] = []
             tool_log = [f"🎨 Designed bespoke UI mockups with Gemini ({model_used})"]
 
+            concept_path = ""
             ai_img = await _maybe_generate_imagen_hero(design_dir, url_prefix, prompt, title)
             if ai_img:
                 images.append(ai_img)
                 files.append("design/ai-concept-hero.png")
+                concept_path = str(design_dir / "ai-concept-hero.png")
                 tool_log.append("✨ Generated AI concept artwork via Gemini Imagen")
 
             d_svg = _sanitize_svg(data.get("desktopSvg", ""))
@@ -1023,6 +1035,9 @@ async def _run_design_stage(
                     "highlights": [str(h) for h in (data.get("highlights") or [])][:4],
                     "images": images,
                     "palette": palette,
+                    "desktopSvg": d_svg,
+                    "mobileSvg": m_svg,
+                    "conceptImagePath": concept_path,
                     "deliverable": str(data.get("designSpec") or json.dumps(palette, indent=2)).strip(),
                     "files": files,
                     "toolLog": tool_log,
@@ -1059,12 +1074,13 @@ async def _run_dev_stage(
     research_text: str = "",
     feedback: str = "",
     project_title: str = "",
+    design_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     site_dir = STATE.previews_root / project_id / "site"
     site_dir.mkdir(parents=True, exist_ok=True)
     tool_log: List[str] = []
     backend = "Live Localhost Builder"
-    title = project_title or prompt[:48]
+    title = project_title or (design_data or {}).get("title") or prompt[:48]
     summary = ""
     highlights: List[str] = []
 
@@ -1074,12 +1090,16 @@ async def _run_dev_stage(
     # 1. Antigravity SDK if enabled & write-allowed
     if STATE.mode == "sdk" and HAS_AGY_SDK and allow_write:
         fb_note = f"Boss revision feedback: {feedback}" if feedback else ""
+        palette_json = json.dumps((design_data or {}).get("palette") or [])
+        desktop_svg = ((design_data or {}).get("desktopSvg") or "")[:12000]
         sdk_prompt = (
             f"{_OFFICE_LORE}\n"
             f"Build a complete, self-contained, polished responsive website in `{site_dir}/index.html` "
             f"(inline CSS & vanilla JS, rich inline SVGs for any illustrations/selfies, no broken external images) "
-            f"faithfully fulfilling: {prompt}.\n"
-            f"Approved design spec:\n{design_spec}\n"
+            f"STRICTLY following Mochi's Boss-approved UI design for: {prompt}.\n"
+            f"Approved Palette (exact hex codes): {palette_json}\n"
+            f"Approved Design Spec:\n{design_spec}\n"
+            f"{('Mochi Approved Desktop SVG:\n' + desktop_svg) if desktop_svg else ''}\n"
             f"Research brief:\n{research_text[:1500]}\n"
             f"{fb_note}"
         )
@@ -1090,26 +1110,66 @@ async def _run_dev_stage(
         if idx_file.exists():
             html_code = idx_file.read_text(encoding="utf-8", errors="replace")
 
-    # 2. Live Gemini bespoke interactive website builder!
+    # 2. Live Gemini bespoke interactive website builder (STRICTLY faithful to Mochi's approved design!)
     if not html_code and os.environ.get("GEMINI_API_KEY", "").strip():
         await STATE.broadcast("agent_thought", {"agentId": "byte", "text": f"✨ Building real site with {CHAT_MODEL}...", "progress": 56})
+        has_design = bool(design_data and (design_data.get("desktopSvg") or design_data.get("palette") or design_spec))
+        fidelity_block = (
+            "=== STRICT UI/UX DESIGN FIDELITY CONTRACT (MANDATORY) ===\n"
+            "Mochi (UI/UX Designer) created visual mockups that the Boss ALREADY approved! Treat Mochi's palette, SVG artboards, and spec as a STRICT PIXEL-FAITHFUL CONTRACT:\n"
+            "1. EXACT COLORS & THEME: Define :root CSS variables using Mochi's EXACT hex colors. NEVER switch light/dark theme or invent a different color scheme unless Boss revision feedback explicitly asks for it.\n"
+            "2. EXACT LAYOUT & SECTION ORDER: Replicate the EXACT section order, navbar items/CTA, hero composition (split vs centered, headline, buttons), card grid columns, team selfie cards, and footer shown in Mochi's Desktop SVG.\n"
+            "3. EXACT VISUAL STYLE & ARTWORK: Match Mochi's border-radius, card borders, typography hierarchy, and reuse/elevate Mochi's inline <svg> illustrations & character portraits so the website looks like Mochi's mockup brought to life!\n"
+            "4. RESPONSIVE MOBILE FIDELITY: Match Mochi's Mobile SVG layout on viewports <= 768px.\n"
+            "5. REAL INTERACTIVITY: Wire every button, filter, tab, card, modal, and form shown in Mochi's mockup with working vanilla JS.\n\n"
+            if has_design
+            else ""
+        )
         sys_inst = (
             f"You are Byte, Lead Full-Stack Developer at Wai Yan's Office.\n{_OFFICE_LORE}\n"
-            "Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> & <script>) "
-            "matching 100% of the Boss's request, Pip's research, and Mochi's approved design.\n"
+            "Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> & <script>).\n\n"
+            f"{fidelity_block}"
             "CRITICAL: Never use external image URLs that might break; draw crisp custom INLINE <svg> artwork/selfies/icons directly in the HTML!\n"
             "Keep SVG paths clean so the entire HTML finishes cleanly with </script>, </body>, and </html>.\n\n"
             "OUTPUT FORMAT (follow EXACTLY — do NOT wrap HTML inside JSON!):\n"
             "===META===\n"
-            '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}\n'
+            '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary confirming how you implemented Mochi\'s design", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}\n'
             "===HTML===\n"
             "<!DOCTYPE html>\n<html lang=\"en\">\n...complete single-file HTML document...\n</html>"
         )
-        r_block = f"Research Brief:\n{research_text[:2000]}\n" if research_text else ""
-        d_block = f"Approved Design Spec:\n{design_spec[:2000]}\n" if design_spec else ""
-        f_block = f"BOSS REVISION FEEDBACK: {feedback}" if feedback else ""
-        u_prompt = f"Boss Request: {prompt}\n{r_block}{d_block}{f_block}"
-        raw_text, model_used = await _gemini_text_call(sys_inst, u_prompt, max_tokens=32768)
+        parts_text = [f"Boss Request: {prompt}"]
+        if research_text:
+            parts_text.append(f"\n--- PROFESSOR PIP'S RESEARCH BRIEF ---\n{research_text[:2000]}")
+        if has_design:
+            parts_text.append("\n--- MOCHI'S APPROVED DESIGN CONTRACT (FOLLOW STRICTLY!) ---")
+            if design_data and design_data.get("palette"):
+                parts_text.append(f"Approved Palette (USE EXACT HEX CODES): {json.dumps(design_data['palette'])}")
+            if design_spec:
+                parts_text.append(f"Approved Design Spec:\n{design_spec[:4500]}")
+            if design_data and design_data.get("desktopSvg"):
+                parts_text.append(f"\n--- MOCHI'S APPROVED DESKTOP MOCKUP SVG SOURCE (MATCH EXACT LAYOUT, COPY & COLORS) ---\n{str(design_data['desktopSvg'])[:18000]}")
+            if design_data and design_data.get("mobileSvg"):
+                parts_text.append(f"\n--- MOCHI'S APPROVED MOBILE MOCKUP SVG SOURCE (MATCH <=768px LAYOUT) ---\n{str(design_data['mobileSvg'])[:10000]}")
+        if feedback:
+            parts_text.append(f"\n--- BOSS REVISION FEEDBACK (APPLY ON TOP OF MOCHI'S DESIGN!) ---\n{feedback}")
+
+        extra_parts: List[Dict[str, Any]] = []
+        concept_path = (design_data or {}).get("conceptImagePath") or ""
+        if concept_path and Path(concept_path).is_file():
+            try:
+                img_b64 = base64.b64encode(Path(concept_path).read_bytes()).decode("ascii")
+                extra_parts.append({"text": "Attached visual reference: Mochi's approved concept artwork:"})
+                extra_parts.append({"inlineData": {"mimeType": "image/png", "data": img_b64}})
+            except Exception:
+                pass
+
+        raw_text, model_used = await _gemini_text_call(
+            sys_inst,
+            "\n".join(parts_text),
+            max_tokens=32768,
+            temperature=0.45,
+            extra_parts=extra_parts or None,
+        )
         if raw_text:
             extracted = _extract_built_website(raw_text, title)
             if extracted["html"] and re.search(r"<(html|body|div|section|main|header)[\s>]", extracted["html"], flags=re.IGNORECASE):
@@ -1117,7 +1177,7 @@ async def _run_dev_stage(
                 title = extracted["title"] or title
                 summary = extracted["summary"]
                 highlights = extracted["highlights"]
-                tool_log.append(f"✨ Built custom interactive site from scratch with Gemini ({model_used})")
+                tool_log.append(f"✨ Built custom interactive site faithfully matching Mochi's design ({model_used})")
                 backend = f"Live Gemini ({model_used}) + Localhost"
 
     # 3. Offline fallback ONLY when no Gemini key is set
@@ -1288,6 +1348,8 @@ async def _run_pm_dev_handoff(project_id: str, feedback: str = "") -> None:
         design_spec=(project.get("design") or {}).get("deliverable", ""),
         research_text=(project.get("research") or {}).get("deliverable", ""),
         feedback=feedback,
+        project_title=project.get("title", ""),
+        design_data=project.get("design"),
     )
     project["dev"] = dev
     project["stage"] = "live_preview"

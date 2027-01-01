@@ -388,7 +388,53 @@ async function tryGenerateGeminiConceptImage(apiKey, prompt, title) {
 }
 
 /**
- * 3. Mochi — REAL Gemini Visual UI/UX Mockup Pictures (Bespoke SVG Artboards + Palette + Optional AI Image)
+ * Helper: Rasterize an inline SVG string (e.g. Mochi's Desktop/Mobile mockup) into a crisp PNG base64
+ * so Gemini (Byte) can literally SEE Mochi's approved visual mockup via multimodal vision!
+ */
+async function rasterizeSvgToPngBase64(svgStr, width = 1200, height = 740) {
+  if (!svgStr || typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  return new Promise((resolve) => {
+    try {
+      const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      const timeout = setTimeout(() => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }, 3000);
+      img.onload = () => {
+        clearTimeout(timeout);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/png');
+          URL.revokeObjectURL(url);
+          const b64 = dataUrl.split(',')[1] || '';
+          resolve(b64 || null);
+        } catch {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timeout);
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * 3. Mochi — REAL Gemini Visual UI/UX Mockup Pictures (Bespoke SVG Artboards + Strict Design Contract)
  */
 export async function runGeminiDesignMockups({
   apiKey,
@@ -400,24 +446,25 @@ export async function runGeminiDesignMockups({
   const systemInstruction = [
     "You are Mochi, Lead UI/UX Designer at Wai Yan's Office.",
     OFFICE_LORE,
-    'Design BESPOKE, visually stunning, 100% faithful UI mockup pictures for the Boss’s exact project request.',
+    'Design BESPOKE, visually stunning, 100% faithful UI mockup pictures AND an exact implementation blueprint for Byte (Full-Stack Dev) to code pixel-faithfully.',
     'CRITICAL RULES:',
     '- Stay 100% faithful to what the Boss asked for! If they asked for our office landing page with team selfies, actually draw cute stylized vector selfie cards of Wai Yan (curly fringe), Barnaby (duck with sunglasses & boba), Mochi (cat ears & beret), Pip (owl with spectacles & bowtie), and Byte (yellow beanie & glasses) right inside the UI mockup SVG!',
     '- Generate TWO complete, valid, high-craft standalone SVG artboards:',
     '  1. "desktopSvg": <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740"> showing a realistic browser window with navbar, tailored hero section, real visual illustrations/cards/selfies matching the request, and clean typography (use system-ui, sans-serif; keep all text safely inside boxes with generous padding).',
-    '  2. "mobileSvg": <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 820" width="640" height="820"> showing a sleek phone frame with the responsive mobile layout matching the same brand & palette.',
+    '  2. "mobileSvg": <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 820" width="640" height="820"> showing a sleek phone frame with the responsive mobile layout matching the EXACT same brand, palette, and section hierarchy.',
     '- NEVER use external <image href="..."> URLs inside the SVGs (only pure inline SVG shapes, gradients, paths, text, and emojis so they always render crisply!).',
+    '- Make "designSpec" a STRICT developer handoff contract specifying: (a) exact CSS :root hex variables matching your SVG, (b) exact typography font stack & sizes, (c) exact border-radius, card borders & shadow style, (d) exact ordered section list from top to bottom (navbar brand/links/CTA, hero composition & exact copy, every section grid & card structure, footer), and (e) exact interactive behaviors Byte must implement.',
     '- Return ONLY valid JSON with keys:',
     '{',
     '  "title": string,',
     '  "summary": string (friendly 2-sentence note to Boss presenting the pictures),',
     '  "highlights": string[] (4 short UX/visual design highlights),',
-    '  "palette": [{"name": string, "hex": "#RRGGBB"}] (5 brand colors),',
+    '  "palette": [{"name": string, "hex": "#RRGGBB"}] (5-6 exact brand colors used in the SVGs, e.g. Background, Surface, Primary, Accent, Ink, Muted),',
     '  "desktopCaption": string,',
     '  "mobileCaption": string,',
     '  "desktopSvg": string (complete <svg ...>...</svg>),',
     '  "mobileSvg": string (complete <svg ...>...</svg>),',
-    '  "designSpec": string (CSS custom properties + layout & component spec for Byte to code)',
+    '  "designSpec": string (detailed strict CSS tokens + ordered section-by-section layout & component contract for Byte)',
     '}',
   ].join('\n');
 
@@ -498,6 +545,8 @@ export async function runGeminiDesignMockups({
     ],
     palette,
     images,
+    desktopSvg: cleanDesktop || '',
+    mobileSvg: cleanMobile || '',
     deliverable: String(data.designSpec || JSON.stringify(palette, null, 2)).trim(),
     files: ['design/desktop-mockup.svg', 'design/mobile-mockup.svg', 'design/design-spec.css'],
     model,
@@ -606,7 +655,7 @@ export function extractBuiltWebsite(rawText, fallbackTitle = 'Live Website') {
 }
 
 /**
- * 4. Byte — REAL Gemini Full-Stack Interactive Website Builder
+ * 4. Byte — REAL Gemini Full-Stack Interactive Website Builder (STRICTly faithful to Mochi's approved UI mockups!)
  */
 export async function runGeminiBuildWebsite({
   apiKey,
@@ -616,44 +665,111 @@ export async function runGeminiBuildWebsite({
   designData = null,
   feedback = '',
 }) {
+  const hasApprovedDesign = Boolean(designData && (designData.desktopSvg || designData.deliverable || designData.palette?.length));
+
   const systemInstruction = [
     "You are Byte, Lead Full-Stack Developer at Wai Yan's Office.",
     OFFICE_LORE,
-    'Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> and inline <script>) matching 100% of the Boss’s exact request, Professor Pip’s research, and Mochi’s approved design palette & spec.',
-    'CRITICAL RULES:',
-    '- NEVER use placeholder broken image URLs (no external unsplash/placeholder links that fail). Whenever the site needs portraits, team selfies, icons, product cards, or hero art, craft crisp, charming, expressive INLINE <svg> illustrations directly inside the HTML! (For example, if asked for team selfies of our office, draw adorable framed polaroid/selfie SVG portraits of Wai Yan with curly fringe, Barnaby the duck in sunglasses holding boba, Mochi with cat ears & beret, Professor Pip the owl in spectacles & bowtie, and Byte in a yellow beanie & glasses!)',
-    '- Include real working client-side interactivity in <script> (interactive filters, modal/drawer/lightbox, hover animations, working contact/booking/like/kudos buttons with instant feedback toasts, etc.).',
-    '- Make it visually polished, modern, responsive on both desktop and mobile, with clean typography and strong contrast.',
-    '- Keep SVG paths clean and concise so the entire HTML finishes cleanly with closing </script>, </body>, and </html> tags.',
+    'Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> and inline <script>).',
+    '',
+    hasApprovedDesign
+      ? [
+          '=== STRICT UI/UX DESIGN FIDELITY CONTRACT (MANDATORY) ===',
+          'Mochi (UI/UX Designer) created visual mockup pictures that the Boss ALREADY reviewed and approved! You MUST treat Mochi’s attached mockup image(s), SVG artboards, color palette, and design spec as a STRICT PIXEL-FAITHFUL CONTRACT:',
+          '1. EXACT COLOR PALETTE & THEME: Define CSS :root variables using Mochi’s EXACT hex colors (background, surface, primary, accent, ink, muted). NEVER switch light/dark mode, NEVER swap brand colors, and NEVER invent a different aesthetic unless Boss revision feedback explicitly asks for a change.',
+          '2. EXACT LAYOUT & SECTION ORDER: Replicate the EXACT visual hierarchy and top-to-bottom section order shown in Mochi’s Desktop mockup — exact navbar brand logo + nav links + CTA button, exact hero composition (split 2-column vs centered, exact badge/headline/subheadline/CTA buttons/hero visual), exact card grid column counts, exact team/selfie cards, and exact footer.',
+          '3. EXACT VISUAL STYLE & ARTWORK: Match Mochi’s border-radius, card framing, badge pills, typography hierarchy, and button styles. Reuse and elevate Mochi’s exact inline <svg> illustrations & character selfie portraits directly inside the real HTML so the visual identity matches 1-to-1!',
+          '4. RESPONSIVE MOBILE FIDELITY: Match Mochi’s Mobile mockup layout on screens <= 768px (navigation drawer, stacked hero, responsive card grids).',
+          '5. REAL INTERACTIVITY: Bring every button, filter pill, tab, card, portrait kudos/modal, nav link, and form visible in Mochi’s mockup to life with clean working vanilla JavaScript.',
+        ].join('\n')
+      : '',
+    '',
+    'CRITICAL ENGINEERING RULES:',
+    '- NEVER use placeholder or external image URLs that might fail to load. Craft crisp, expressive INLINE <svg> artwork/selfies/icons directly in the HTML.',
+    '- Keep inline SVG paths clean and concise so the entire HTML document finishes cleanly with closing </script>, </body>, and </html> tags.',
     '',
     'OUTPUT FORMAT (follow this EXACTLY — do NOT wrap HTML inside JSON!):',
     '===META===',
-    '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary from Byte to Boss", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}',
+    '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary confirming how you implemented Mochi\'s approved design", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}',
     '===HTML===',
     '<!DOCTYPE html>',
     '<html lang="en">',
     '...complete single-file HTML document...',
     '</html>',
-  ].join('\n');
-
-  const userPrompt = [
-    `Boss Request: ${prompt}`,
-    researchBrief ? `\nProfessor Pip's Research:\n${researchBrief.deliverable || researchBrief.summary}` : '',
-    designData
-      ? `\nMochi's Approved UI/UX Design Spec & Palette:\nPalette: ${JSON.stringify(designData.palette || [])}\nSpec:\n${designData.deliverable || designData.summary}`
-      : '',
-    feedback ? `\nBOSS DEV REVISION FEEDBACK (implement all of this!): ${feedback}` : '',
   ]
     .filter(Boolean)
     .join('\n');
+
+  // Build multimodal user parts so Byte literally SEES Mochi's approved Desktop & Mobile mockup pictures!
+  const userParts = [];
+
+  const textSections = [
+    `Boss Request: ${prompt}`,
+    researchBrief ? `\n--- PROFESSOR PIP'S RESEARCH BRIEF ---\n${researchBrief.deliverable || researchBrief.summary}` : '',
+  ];
+
+  if (designData) {
+    textSections.push(
+      `\n--- MOCHI'S APPROVED DESIGN CONTRACT (FOLLOW STRICTLY!) ---`,
+      `Approved Palette (USE THESE EXACT HEX CODES): ${JSON.stringify(designData.palette || [])}`,
+      `Approved Design Spec:\n${designData.deliverable || designData.summary || ''}`
+    );
+
+    if (designData.desktopSvg) {
+      textSections.push(
+        `\n--- MOCHI'S APPROVED DESKTOP MOCKUP SVG SOURCE (MATCH THIS EXACT LAYOUT, COPY, COLORS & VISUALS) ---\n${designData.desktopSvg.slice(0, 18000)}`
+      );
+    }
+    if (designData.mobileSvg) {
+      textSections.push(
+        `\n--- MOCHI'S APPROVED MOBILE MOCKUP SVG SOURCE (MATCH THIS MOBILE LAYOUT <=768px) ---\n${designData.mobileSvg.slice(0, 10000)}`
+      );
+    }
+  }
+
+  if (feedback) {
+    textSections.push(`\n--- BOSS REVISION FEEDBACK (APPLY ON TOP OF MOCHI'S DESIGN!) ---\n${feedback}`);
+  }
+
+  userParts.push({ text: textSections.filter(Boolean).join('\n') });
+
+  // Attach actual rendered PNG images of Mochi's approved mockups for multimodal visual fidelity!
+  if (designData) {
+    if (designData.desktopSvg) {
+      const desktopPng = await rasterizeSvgToPngBase64(designData.desktopSvg, 1200, 740);
+      if (desktopPng) {
+        userParts.push({ text: 'Attached visual reference #1: Mochi’s APPROVED Desktop UI Mockup (match this layout, colors, typography, and visual styling closely!):' });
+        userParts.push({ inlineData: { mimeType: 'image/png', data: desktopPng } });
+      }
+    }
+    if (designData.mobileSvg) {
+      const mobilePng = await rasterizeSvgToPngBase64(designData.mobileSvg, 640, 820);
+      if (mobilePng) {
+        userParts.push({ text: 'Attached visual reference #2: Mochi’s APPROVED Mobile UI Mockup (match this responsive layout on mobile viewports!):' });
+        userParts.push({ inlineData: { mimeType: 'image/png', data: mobilePng } });
+      }
+    }
+    // Also attach Mochi's AI concept render if she generated one (data:image/png;base64,...)
+    const rasterConcept = (designData.images || []).find(
+      (img) => typeof img?.url === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(img.url)
+    );
+    if (rasterConcept) {
+      const [meta, b64] = rasterConcept.url.split(',');
+      const mimeMatch = meta.match(/^data:(image\/[a-z+]+);base64$/i);
+      if (b64 && mimeMatch) {
+        userParts.push({ text: 'Attached visual reference #3: Mochi’s AI Concept Visual Direction:' });
+        userParts.push({ inlineData: { mimeType: mimeMatch[1], data: b64 } });
+      }
+    }
+  }
 
   const { text, model } = await generateGeminiRaw({
     apiKey,
     preferredModel,
     systemInstruction,
-    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    contents: [{ role: 'user', parts: userParts }],
     jsonMode: false,
-    temperature: 0.75,
+    temperature: 0.45,
     maxOutputTokens: 32768,
   });
 
@@ -668,14 +784,14 @@ export async function runGeminiBuildWebsite({
     title: extracted.title,
     summary:
       extracted.summary ||
-      `Built "${extracted.title}" live with ${model} matching Mochi's approved design! Interact with the live preview below or open it in a new tab.`,
+      `Built "${extracted.title}" live with ${model} strictly following Mochi's approved mockups & color palette! Interact with the live preview below or open it in a new tab.`,
     highlights:
       extracted.highlights.length > 0
         ? extracted.highlights
         : [
-            `Custom-built from scratch by Byte using ${model} for: "${prompt.slice(0, 70)}".`,
-            "Implemented Mochi's approved visual palette & responsive layout.",
-            'Interactive controls & bespoke inline visuals included — test right inside Boss Mail or pop open in a new tab!',
+            `Implemented Mochi's approved Desktop & Mobile UI mockups pixel-faithfully with ${model}.`,
+            `Locked to Mochi's exact brand color palette & section hierarchy.`,
+            'Interactive controls & inline visuals ready — test right inside Boss Mail or pop open in a new tab!',
           ],
     previewHtml: extracted.html,
     deliverable: extracted.html,
