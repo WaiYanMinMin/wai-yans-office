@@ -1328,7 +1328,7 @@ dialog::backdrop {
   border: 1px solid rgba(0, 0, 0, 0.14);
 }
 
-/* Byte Live Localhost Preview Frame */
+/* Byte Live Interactive Website Preview Frame */
 .live-preview-card {
   border: 1px solid rgba(46, 184, 155, 0.38);
   border-radius: 18px;

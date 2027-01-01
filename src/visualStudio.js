@@ -2,8 +2,8 @@
  * Visual Studio — Domain-aware Research Briefs, Mochi's Visual UI Mockup Pictures,
  * and Byte's Complete Interactive Runnable Websites.
  *
- * Works seamlessly offline in Demo Mode and pairs with the Python Bridge's
- * localhost preview server & Gemini generation in Live Mode.
+ * Works seamlessly offline in Demo Mode and complements live Gemini generation
+ * in Browser API Key Mode.
  */
 
 function escXml(str) {
@@ -364,7 +364,7 @@ export function buildVisualDesignMockups(prompt, researchBrief = null, feedback 
     <circle cx="98" cy="56" r="7" fill="#FFCF56"/>
     <circle cx="122" cy="56" r="7" fill="#2EB89B"/>
     <rect x="380" y="43" width="440" height="26" rx="13" fill="${pillBg}"/>
-    <text x="600" y="60" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="${p.muted}">localhost:4101  •  ${escXml(bp.brand)} — UI Mockup by Mochi</text>
+    <text x="600" y="60" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="${p.muted}">preview.app  •  ${escXml(bp.brand)} — UI Mockup by Mochi</text>
 
     <!-- Website Navbar -->
     <rect x="84" y="102" width="32" height="32" rx="10" fill="url(#cardGrad)"/>
@@ -550,7 +550,7 @@ export function buildVisualDesignMockups(prompt, researchBrief = null, feedback 
     palette: swatches,
     images,
     summary: feedback
-      ? `Updated the visual mockups for "${bp.brand}" based on your note ("${feedback}")! Take a look at the 3 refreshed pictures below—once you approve, Byte will code and launch it live on localhost.`
+      ? `Updated the visual mockups for "${bp.brand}" based on your note ("${feedback}")! Take a look at the 3 refreshed pictures below—once you approve, Byte will code and launch a live preview.`
       : `Ta-da! Based on ${researchBrief ? "Professor Pip's research" : 'your brief'}, I designed 3 visual UI mockups for "${bp.brand}" (Desktop, Mobile, and Style Guide). Click any picture to zoom in, then hit Approve to hand it straight to Byte!`,
     highlights: [
       `Desktop & Mobile Artboards: Crafted high-craft visual mockups for ${bp.brand} (${bp.niche}).`,
@@ -793,7 +793,7 @@ export function buildInteractiveWebsite(prompt, designData = null, feedback = ''
     highlights: [
       `Implemented Mochi's approved palette (${p.primary}, ${p.accent}) and responsive Desktop + Mobile layout.`,
       `Interactive features wired: smooth scrolling, live action buttons, and selectable showcase items.`,
-      `Ready for direct review right inside Boss Mail or on localhost when the Python bridge is connected.`,
+      `Ready for direct interactive review right inside Boss Mail, in a new tab, or as a downloadable HTML file.`,
     ],
     deliverable: html,
     files: ['index.html', 'styles.css', 'app.js'],

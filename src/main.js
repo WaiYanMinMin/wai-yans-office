@@ -117,11 +117,7 @@ const selectVoiceMode = document.getElementById('select-voice-mode');
 const btnTestVoice = document.getElementById('btn-test-voice');
 const btnSaveGemini = document.getElementById('btn-save-gemini');
 const geminiKeyFeedback = document.getElementById('gemini-key-feedback');
-const settingsForm = document.getElementById('settings-form');
-const inputBridgeUrl = document.getElementById('input-bridge-url');
 const chkForceDemo = document.getElementById('chk-force-demo');
-const btnCopySetup = document.getElementById('btn-copy-setup');
-const setupCmd = document.getElementById('setup-cmd');
 
 // App State
 let activeAgentId = null;
@@ -208,7 +204,7 @@ function renderProjectTracker(project) {
     { label: '1. Research (Pip)', doneAt: 1, activeAt: 0 },
     { label: '2. UI Pictures (Mochi)', doneAt: 2, activeAt: 1 },
     { label: '3. Boss Approval', doneAt: 3, activeAt: 2 },
-    { label: '4. Dev & Localhost (Byte)', doneAt: 5, activeAt: 3 },
+    { label: '4. Live Website (Byte)', doneAt: 5, activeAt: 3 },
   ];
 
   trackerSteps.innerHTML = stages
@@ -264,10 +260,9 @@ const office = new OfficeScene(viewport, {
   },
 });
 
-// Initialize Antigravity & PM Pipeline Client
+// Initialize Direct Gemini & PM Pipeline Client
 const agyClient = new AntigravityClient({
-  onConnectionChange({ connected, hasLiveGemini, bridgeHasGemini, mode, detail, bridgeUrl, geminiApiKey, geminiModel, forceDemo }) {
-    inputBridgeUrl.value = bridgeUrl;
+  onConnectionChange({ hasLiveGemini, detail, geminiApiKey, geminiModel, forceDemo }) {
     if (inputGeminiKey && document.activeElement !== inputGeminiKey) {
       inputGeminiKey.value = geminiApiKey || '';
     }
@@ -276,8 +271,6 @@ const agyClient = new AntigravityClient({
     }
     voiceEngine.configure({
       geminiApiKey: forceDemo ? '' : geminiApiKey || '',
-      bridgeUrl: connected && !forceDemo ? bridgeUrl : '',
-      bridgeHasGemini: Boolean(connected && !forceDemo && bridgeHasGemini),
     });
     if (selectGeminiModel && geminiModel) {
       const hasOption = Array.from(selectGeminiModel.options).some((opt) => opt.value === geminiModel);
@@ -294,19 +287,10 @@ const agyClient = new AntigravityClient({
     }
     chkForceDemo.checked = forceDemo;
 
-    if (hasLiveGemini || connected) {
+    if (hasLiveGemini) {
       btnConnection.classList.remove('status-demo');
       btnConnection.classList.add('status-live');
-      const label =
-        connected && hasLiveGemini
-          ? 'Live Gemini + Localhost'
-          : hasLiveGemini
-            ? `Live Gemini (${geminiModel || '2.5 Flash'})`
-            : mode === 'sdk'
-              ? 'Antigravity SDK'
-              : mode === 'cli'
-                ? 'Antigravity CLI'
-                : 'Bridge Connected (No Gemini Key)';
+      const label = `Live Gemini (${geminiModel || 'gemini-helium'})`;
       connectionLabel.textContent = label;
       settingsStatusBanner.classList.add('is-live');
       settingsModeTitle.textContent = `Connected: ${label}`;
@@ -316,7 +300,7 @@ const agyClient = new AntigravityClient({
       btnConnection.classList.remove('status-live');
       connectionLabel.textContent = 'Connect Gemini';
       settingsStatusBanner.classList.remove('is-live');
-      settingsModeTitle.textContent = 'Offline Studio Mode (Scripted Replies)';
+      settingsModeTitle.textContent = 'Offline Demo Mode (No API Key Yet)';
       settingsModeDesc.textContent = detail;
     }
 
@@ -325,7 +309,7 @@ const agyClient = new AntigravityClient({
         dockAiPill.classList.remove('is-offline');
         dockAiPill.classList.add('is-live');
         dockAiPill.textContent = `✨ Live Gemini`;
-        dockAiPill.title = `Powered by real ${geminiModel || 'gemini-2.5-flash'} — click for settings`;
+        dockAiPill.title = `Powered by real ${geminiModel || 'gemini-helium'} — click for settings`;
       } else {
         dockAiPill.classList.remove('is-live');
         dockAiPill.classList.add('is-offline');
@@ -552,7 +536,7 @@ async function submitMessageToAgent(agentId, rawText) {
     response.chatError && response.chatEngine !== 'gemini'
       ? `Gemini error: ${response.chatError}`
       : response.action === 'start_project'
-        ? 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte localhost!'
+        ? 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte live website!'
         : response.action === 'start_task'
           ? 'On it! Walk back to your office desk and listen for the Boss Mail ding!'
           : response.chatEngine === 'gemini'
@@ -692,7 +676,7 @@ function renderPipelineStepper(email) {
     { label: '1. Pip Research', done: idx >= 1, cur: idx === 0 },
     { label: '2. Mochi Pictures', done: idx >= 2, cur: idx === 1 },
     { label: '3. Boss Approval', done: idx >= 3, cur: idx === 2 },
-    { label: '4. Byte Localhost', done: idx >= 5, cur: idx === 3 || idx === 4 },
+    { label: '4. Byte Live Site', done: idx >= 5, cur: idx === 3 || idx === 4 },
   ];
   return `
     <div class="pipeline-bar" aria-label="Project Pipeline Progress">
@@ -716,7 +700,7 @@ function renderInbox() {
       <div class="inbox-empty">
         <div class="empty-envelope" aria-hidden="true">📬</div>
         <h2>No Work Emails Yet</h2>
-        <p>Walk up to <strong>Barnaby (Project Manager)</strong> and say <em>"Make me a website for a coffee shop"</em>! He'll send <strong>Pip</strong> to research, pass it to <strong>Mochi</strong> for visual UI pictures, and once you approve, automatically hand it to <strong>Byte</strong> to build and launch live on localhost!</p>
+        <p>Walk up to <strong>Barnaby (Project Manager)</strong> and say <em>"Make me a website for a coffee shop"</em>! He'll send <strong>Pip</strong> to research, pass it to <strong>Mochi</strong> for visual UI pictures, and once you approve, automatically hand it to <strong>Byte</strong> to build and launch a live interactive website preview!</p>
       </div>
     `;
     return;
@@ -825,16 +809,14 @@ function renderInbox() {
     `;
   }
 
-  // Byte Live Localhost / Interactive Website Preview
+  // Byte Live Interactive Website Preview
   let livePreviewHtml = '';
   if (active.previewUrl || active.previewHtml) {
-    const isRealLocalhost = active.previewUrl && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(active.previewUrl);
-    const displayUrl = isRealLocalhost ? active.previewUrl : 'Live Interactive Website Preview';
     livePreviewHtml = `
       <section class="live-preview-card" aria-label="Live Website Preview">
         <div class="preview-toolbar">
           <a id="btn-open-live-site" class="preview-url-pill" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer">
-            🌐 ${escapeHtml(displayUrl)} ↗
+            🌐 Live Interactive Website Preview ↗
           </a>
           <div class="preview-controls">
             <button id="btn-vp-desktop" type="button" class="btn-chip ${previewViewportMode === 'desktop' ? 'btn-primary' : ''}">🖥️ Desktop</button>
@@ -932,9 +914,7 @@ function renderInbox() {
   // Wire iframe src / srcdoc safely
   const iframe = document.getElementById('live-site-iframe');
   if (iframe) {
-    if (active.previewUrl && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(active.previewUrl)) {
-      iframe.src = active.previewUrl;
-    } else if (active.previewHtml) {
+    if (active.previewHtml) {
       iframe.srcdoc = active.previewHtml;
     } else if (active.previewUrl) {
       iframe.src = active.previewUrl;
@@ -1189,30 +1169,9 @@ geminiKeyForm?.addEventListener('submit', async (e) => {
   }
 });
 
-// Settings Form & Quick Helpers
-settingsForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  chkForceDemo.checked = false;
-  await agyClient.setConfig({
-    bridgeUrl: inputBridgeUrl.value.trim() || 'http://127.0.0.1:8765',
-    forceDemo: false,
-  });
-});
-
-chkForceDemo.addEventListener('change', async () => {
+// Demo Mode Toggle & Quick Helpers
+chkForceDemo?.addEventListener('change', async () => {
   await agyClient.setConfig({ forceDemo: chkForceDemo.checked });
-});
-
-btnCopySetup.addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(setupCmd.textContent);
-    btnCopySetup.textContent = 'Copied ✓';
-    setTimeout(() => {
-      btnCopySetup.textContent = 'Copy Command';
-    }, 1800);
-  } catch {
-    btnCopySetup.textContent = 'Select & Copy';
-  }
 });
 
 document.getElementById('btn-trigger-pm-demo')?.addEventListener('click', () => {

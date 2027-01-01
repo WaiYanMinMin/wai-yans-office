@@ -78,8 +78,6 @@ class VoiceEngine {
     // Voice backend config (synced from AntigravityClient / Settings)
     this.voiceMode = localStorage.getItem('agy_office_voice_mode') || 'gemini'; // 'gemini' | 'browser'
     this.geminiApiKey = '';
-    this.bridgeUrl = '';
-    this.bridgeHasGemini = false;
 
     this._workingGeminiModel = null;
     this._currentAudio = null;
@@ -98,18 +96,12 @@ class VoiceEngine {
     }
   }
 
-  configure({ geminiApiKey, bridgeUrl, bridgeHasGemini, voiceMode } = {}) {
+  configure({ geminiApiKey, voiceMode } = {}) {
     if (typeof geminiApiKey === 'string') {
       if (geminiApiKey.trim() !== this.geminiApiKey) {
         this._workingGeminiModel = null;
       }
       this.geminiApiKey = geminiApiKey.trim();
-    }
-    if (typeof bridgeUrl === 'string') {
-      this.bridgeUrl = bridgeUrl.replace(/\/+$/, '');
-    }
-    if (typeof bridgeHasGemini === 'boolean') {
-      this.bridgeHasGemini = bridgeHasGemini;
     }
     if (voiceMode === 'gemini' || voiceMode === 'browser') {
       this.voiceMode = voiceMode;
@@ -122,7 +114,7 @@ class VoiceEngine {
   }
 
   hasStudioGeminiVoice() {
-    return this.voiceMode === 'gemini' && Boolean(this.geminiApiKey || (this.bridgeUrl && this.bridgeHasGemini));
+    return this.voiceMode === 'gemini' && Boolean(this.geminiApiKey);
   }
 
   setTtsEnabled(enabled) {
@@ -509,26 +501,6 @@ class VoiceEngine {
           if (err?.name === 'AbortError') return null;
           // Try next TTS candidate
         }
-      }
-    }
-
-    // 2. Python Bridge /api/tts fallback (when GEMINI_API_KEY is set on the local Python server)
-    if (this.bridgeUrl && this.bridgeHasGemini && !signal.aborted) {
-      try {
-        const res = await fetch(`${this.bridgeUrl}/api/tts`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({ text, voice: voiceName, style }),
-        });
-        if (res.ok) {
-          const blob = await res.blob();
-          if (blob && blob.size > 100) {
-            return blob;
-          }
-        }
-      } catch (err) {
-        if (err?.name === 'AbortError') return null;
       }
     }
 

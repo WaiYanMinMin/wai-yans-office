@@ -28,15 +28,15 @@ export const AGENTS = [
       'Tell me a funny coding joke',
     ],
     ackLines: [
-      'On it, boss! Firing up the editor and spinning up localhost right now. Check your Boss Mail soon!',
-      'Copy that! Cracking my knuckles and building it out. I will email you the live localhost link once it is up!',
-      'Easy peasy! Go chill in your office, boss—I will ping your screen as soon as the live preview is running!',
+      'On it, boss! Firing up the editor and building your interactive site right now. Check your Boss Mail soon!',
+      'Copy that! Cracking my knuckles and building it out. I will email you the live website preview once it is ready!',
+      'Easy peasy! Go chill in your office, boss—I will ping your screen as soon as the live preview is ready!',
     ],
     demoSteps: [
       { label: '💭 Reading brief & approved design tokens...', pct: 18 },
       { label: '🔧 Scaffolding responsive HTML/CSS/JS...', pct: 45 },
       { label: '⌨️ Wiring interactive components...', pct: 72 },
-      { label: '🚀 Launching localhost preview server...', pct: 94 },
+      { label: '🚀 Launching live website preview...', pct: 94 },
     ],
   },
   {
@@ -149,8 +149,8 @@ export const AGENTS = [
       'Hey Barnaby, how is the team doing today?',
     ],
     ackLines: [
-      'You got it, Boss! I am spinning up the full team pipeline right now—Pip on research, Mochi on visual mockups, then Byte on code and localhost!',
-      'Love this project, Boss! I just kicked off Professor Pip on research. Once Mochi sends you the mockup pictures and you approve, Byte will build and launch it on localhost!',
+      'You got it, Boss! I am spinning up the full team pipeline right now—Pip on research, Mochi on visual mockups, then Byte on coding your live website!',
+      'Love this project, Boss! I just kicked off Professor Pip on research. Once Mochi sends you the mockup pictures and you approve, Byte will build and launch a live preview!',
       'Boom, project officially underway! Sitting back with my boba while I orchestrate Pip, Mochi, and Byte for you!',
     ],
     demoSteps: [

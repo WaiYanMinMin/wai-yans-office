@@ -6,7 +6,7 @@
     <title>Wai Yan's Office — Walkable 3D AI Agent Workspace</title>
     <meta
       name="description"
-      content="Walk around Wai Yan's cute 3D office, chat naturally by voice with AI agents, let Barnaby the Project Manager orchestrate research, visual UI/UX mockups, Boss approval, and live localhost development."
+      content="Walk around Wai Yan's cute 3D office, chat naturally by voice with AI agents using your own Gemini API key, and let Barnaby the Project Manager orchestrate research, visual UI/UX mockups, Boss approval, and live interactive website builds."
     />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%232EB89B'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E🏢%3C/text%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -50,9 +50,9 @@
     <header id="hud-top" class="hud-top">
       <div class="hud-group hud-brand-card">
         <h1 class="brand-title">Wai Yan's Office</h1>
-        <button id="btn-connection" type="button" class="status-pill status-demo" title="Configure Gemini & Antigravity Connection">
+        <button id="btn-connection" type="button" class="status-pill status-demo" title="Connect Your Gemini API Key">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="connection-label">Demo Mode</span>
+          <span id="connection-label">Connect Gemini</span>
         </button>
       </div>
 
@@ -214,7 +214,7 @@
             <p>
               Walk up to <strong>Barnaby (PM)</strong> and say <em>"Make me a website for a coffee shop"</em>! He'll assign
               <strong>Professor Pip</strong> to research, pass it to <strong>Mochi</strong> for visual mockup pictures,
-              and after you approve, hand it automatically to <strong>Byte</strong> to build and launch on localhost!
+              and after you approve, hand it automatically to <strong>Byte</strong> to build and launch a live interactive preview!
             </p>
           </div>
         </div>
@@ -237,10 +237,10 @@
       </div>
     </dialog>
 
-    <!-- Antigravity Connection & Creator Settings Modal -->
+    <!-- Gemini API Key & Studio Settings Modal -->
     <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title" class="office-dialog settings-dialog">
       <div class="dialog-chrome">
-        <h1 id="settings-title" class="dialog-title">Connect to Gemini &amp; Antigravity</h1>
+        <h1 id="settings-title" class="dialog-title">Connect Your Gemini API Key</h1>
         <form method="dialog">
           <button type="submit" class="icon-close-btn" aria-label="Close Settings">✕</button>
         </form>
@@ -250,21 +250,20 @@
         <div id="settings-status-banner" class="settings-banner">
           <strong id="settings-mode-title">Offline Studio Mode (Scripted Replies)</strong>
           <p id="settings-mode-desc">
-            Paste your Gemini API key below so every agent chats like a real person using Gemini! (Your key is saved only
-            in your own browser's local storage.)
+            Paste your own Gemini API key below so every agent chats naturally, speaks with studio AI voices, and builds real websites! Your key stays only in your browser's local storage and goes directly to Google's Gemini API.
           </p>
         </div>
 
         <form id="gemini-key-form" class="settings-form gemini-key-card">
           <label class="field-label" for="input-gemini-key">
-            1. Live Gemini API Key &amp; Model <span class="label-hint">(Instant human-like chat — saved only in your browser)</span>
+            Your Gemini API Key &amp; Model <span class="label-hint">(Saved only in your browser — never sent to our server)</span>
           </label>
           <div class="field-row">
             <input
               id="input-gemini-key"
               type="password"
               class="text-input"
-              placeholder="Paste Gemini API key (AIza...)"
+              placeholder="Paste your Gemini API key (AIza...)"
               autocomplete="off"
             />
             <button id="btn-save-gemini" type="submit" class="btn-chip btn-success">Test &amp; Save</button>
@@ -298,45 +297,15 @@
             <button id="btn-test-voice" type="button" class="btn-chip" title="Hear a sample of Barnaby's natural voice">🔊 Test Voice</button>
           </div>
           <div id="gemini-key-feedback" class="key-feedback" hidden></div>
-          <p class="setup-note">
-            Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
-            Click <strong>↻ Load My Models</strong> to load all models on your account. With a Gemini key connected, every agent speaks with a unique natural Gemini studio voice!
-          </p>
-        </form>
-
-        <form id="settings-form" class="settings-form">
-          <label class="field-label" for="input-bridge-url">
-            2. Local Python Bridge URL <span class="label-hint">(Optional — for real <code>http://localhost:4101+</code> sites &amp; workspace files)</span>
-          </label>
-          <div class="field-row">
-            <input
-              id="input-bridge-url"
-              type="url"
-              class="text-input"
-              value="http://127.0.0.1:8765"
-              placeholder="http://127.0.0.1:8765"
-            />
-            <button id="btn-test-bridge" type="submit" class="btn-chip btn-primary">Connect</button>
-          </div>
-
           <label class="checkbox-row">
             <input id="chk-force-demo" type="checkbox" />
-            <span>Force Offline Studio Mode (skip Gemini &amp; bridge)</span>
+            <span>Offline Demo Mode (try with scripted replies, without calling Gemini)</span>
           </label>
-        </form>
-
-        <div class="setup-box">
-          <div class="setup-box-header">
-            <strong>Run Live Bridge Locally (for real localhost sites)</strong>
-            <button id="btn-copy-setup" type="button" class="btn-chip">Copy Command</button>
-          </div>
-          <pre id="setup-cmd" class="code-block">pip install -r server/requirements.txt
-export GEMINI_API_KEY="your_api_key_here"
-python server/antigravity_bridge.py --workspace /path/to/your/project --allow-write</pre>
           <p class="setup-note">
-            When connected, Byte launches real <code>http://localhost:4101+</code> servers and the bridge auto-reconnects when you reload!
+            Get your free or paid API key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
+            Click <strong>↻ Load My Models</strong> to list every model enabled on your key. Every visitor uses their own key locally in their browser.
           </p>
-        </div>
+        </form>
 
         <div class="creator-extras">
           <strong>Quick Test &amp; Demo Helpers</strong>

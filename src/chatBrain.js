@@ -70,7 +70,7 @@ export function generateLocalSmallTalk(agentId, rawText, { history = [], activeP
         research: `Professor Pip is currently doing UX research for "${activeProject.title}" before handing it to Mochi.`,
         design: `Mochi is painting visual mockup pictures for "${activeProject.title}" based on Pip's research!`,
         awaiting_design_approval: `Mochi just sent visual mockup pictures for "${activeProject.title}" to your Boss Mail! Head to your desk to approve them so Byte can start coding.`,
-        development: `Byte is actively coding "${activeProject.title}" and spinning up a live localhost preview right now!`,
+        development: `Byte is actively coding "${activeProject.title}" and building the live interactive preview right now!`,
       }[activeProject.stage];
       if (agentId === 'barnaby') {
         return `Glad you asked, Boss! ${stageDesc} Everything is moving like clockwork.`;
@@ -169,10 +169,10 @@ export function generateLocalSmallTalk(agentId, rawText, { history = [], activeP
   // Talking about coworkers or Barnaby's promotion
   if (/\b(barnaby|byte|mochi|pip|team|coworker|everyone|squad)\b/i.test(lower)) {
     const teamTalk = {
-      byte: "Honestly, Barnaby becoming Project Manager actually works weirdly well! Pip researches, Mochi sends crisp pictures, and I just build and launch localhost.",
+      byte: "Honestly, Barnaby becoming Project Manager actually works weirdly well! Pip researches, Mochi sends crisp pictures, and I just build and launch the live preview.",
       mochi: "I love this squad! Professor Pip always gives me the clearest UX research, Byte makes my mockups pixel-perfect, and Barnaby keeps the vibes super high.",
       pip: "A magnificent ensemble! Barnaby delegates with surprising flair, Mochi brings my research to life visually, and Byte turns it into running code.",
-      barnaby: "Best dream team in town, Boss! Pip digs up the smart insights, Mochi designs gorgeous pictures for your approval, and Byte ships the live localhost site!",
+      barnaby: "Best dream team in town, Boss! Pip digs up the smart insights, Mochi designs gorgeous pictures for your approval, and Byte ships the live website!",
     };
     return teamTalk[agentId];
   }
@@ -180,10 +180,10 @@ export function generateLocalSmallTalk(agentId, rawText, { history = [], activeP
   // Role / who are you
   if (/\b(who are you|what do you do|your role|your job|about yourself|help me)\b/i.test(lower)) {
     const bios = {
-      byte: "I'm Byte, your Full-Stack Developer! Once you approve a design—or ask me directly—I write the code and launch a live localhost preview so you can test it right away.",
+      byte: "I'm Byte, your Full-Stack Developer! Once you approve a design—or ask me directly—I write the code and launch a live interactive website preview so you can test it right away.",
       mochi: "I'm Mochi, your UI/UX Designer! I turn ideas and research into actual visual mockup pictures—desktop, mobile, and color boards—and email them to your desk for approval.",
       pip: "I'm Professor Pip, Researcher and QA Detective! I study user needs, competitors, and UX structure so Mochi and Byte always build the smartest version.",
-      barnaby: "I'm Barnaby, your Project Manager! Just tell me something like 'Make me a website for a coffee shop'—I'll send Pip to research, Mochi to design pictures for your approval, and then automatically hand it to Byte to build and run on localhost!",
+      barnaby: "I'm Barnaby, your Project Manager! Just tell me something like 'Make me a website for a coffee shop'—I'll send Pip to research, Mochi to design pictures for your approval, and then automatically hand it to Byte to build and launch a live preview!",
     };
     return bios[agentId];
   }
