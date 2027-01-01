@@ -758,6 +758,7 @@ function renderInbox() {
           <div class="preview-controls">
             <button id="btn-vp-desktop" type="button" class="btn-chip ${previewViewportMode === 'desktop' ? 'btn-primary' : ''}">🖥️ Desktop</button>
             <button id="btn-vp-mobile" type="button" class="btn-chip ${previewViewportMode === 'mobile' ? 'btn-primary' : ''}">📱 Mobile</button>
+            ${active.previewHtml ? `<button id="btn-download-site" type="button" class="btn-chip">⬇️ Download HTML</button>` : ''}
             <a class="btn-chip btn-success" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open New Tab ↗</a>
           </div>
         </div>
@@ -867,6 +868,20 @@ function renderInbox() {
   document.getElementById('btn-vp-mobile')?.addEventListener('click', () => {
     previewViewportMode = 'mobile';
     renderInbox();
+  });
+  document.getElementById('btn-download-site')?.addEventListener('click', () => {
+    if (!active.previewHtml) return;
+    const slug = (active.projectTitle || active.subject || 'website')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40) || 'website';
+    const blob = new Blob([active.previewHtml], { type: 'text/html' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${slug}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   });
 
   // Wire Lightbox click on Mochi's mockup pictures

@@ -29,7 +29,7 @@ def infer_blueprint(prompt: str, feedback: str = "") -> Dict[str, Any]:
 
     presets = [
         {
-            "pattern": r"coffee|cafe|espresso|matcha|tea|boba|bakery|pastry|roast",
+            "pattern": r"\b(coffee|cafe|espresso|matcha|tea|boba|bakery|pastry|roastery?)\b",
             "niche": "Cafe & Roastery",
             "brand": (
                 "Kumo Matcha House"

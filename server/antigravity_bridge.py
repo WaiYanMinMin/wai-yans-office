@@ -694,61 +694,144 @@ async def _run_cli_task(agent_id: str, prompt: str, cwd: Optional[Path] = None) 
 
 
 # ---------------------------------------------------------------------------
-# Role-Specific Deliverable Runners (Research, Visual Design, Dev + Localhost)
+# Role-Specific Deliverable Runners (100% Real Gemini / Antigravity + Localhost)
 # ---------------------------------------------------------------------------
 
-async def _run_research_stage(prompt: str, project_id: Optional[str] = None) -> Dict[str, Any]:
-    bp = infer_blueprint(prompt)
-    tool_log = ["🔎 Analyzing audience & competitor UX patterns", "📚 Structuring sitemap & conversion priorities"]
-    await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "🔎 Researching audience & UX...", "progress": 30})
+_OFFICE_LORE = (
+    "Company / Office: Wai Yan's Office (creative AI studio & 3D workspace).\n"
+    "Team Members:\n"
+    "- Wai Yan (Founder & Boss): curly fringe hair, dark blazer.\n"
+    "- Barnaby (Project Manager): duck wearing dark sunglasses, orange headphones, sipping brown sugar boba.\n"
+    "- Professor Pip (Research & QA): owl detective with round spectacles, bowtie, Earl Grey tea.\n"
+    "- Mochi (UI/UX Designer): designer with cat ears, beret, pastel style, cat Pixel.\n"
+    "- Byte (Full-Stack Developer): engineer with yellow beanie, glasses, mint hoodie, iced espresso."
+)
 
-    research_text = None
-    backend = "Bridge Studio"
+
+def _sanitize_svg(raw_svg: str) -> Optional[str]:
+    if not raw_svg:
+        return None
+    s = re.sub(r"^```(?:svg|xml|html)?\s*|\s*```$", "", str(raw_svg).strip(), flags=re.I).strip()
+    start = s.find("<svg")
+    end = s.rfind("</svg>")
+    if start == -1 or end == -1:
+        return None
+    s = s[start : end + 6]
+    if "xmlns=" not in s:
+        s = s.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"', 1)
+    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
+    return s
+
+
+async def _gemini_json_call(
+    system_instruction: str, user_prompt: str, max_tokens: int = 8192
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, None
+    models_to_try = [CHAT_MODEL] + [m for m in MODEL_FALLBACKS if m != CHAT_MODEL]
+    for model in models_to_try:
+        try:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+            )
+            body = {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.8,
+                    "maxOutputTokens": max_tokens,
+                    "responseMimeType": "application/json",
+                },
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            def _do() -> Dict[str, Any]:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            payload = await asyncio.to_thread(_do)
+            parts = (payload.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+            non_thought = "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
+            raw = non_thought or "".join(str(p.get("text", "")) for p in parts).strip()
+            parsed = _parse_json_reply(raw)
+            if parsed:
+                return parsed, model
+        except Exception as exc:
+            print(f"[GEMINI PIPELINE ERROR] {model}: {exc}")
+            if "API key" in str(exc) or "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
+                break
+    return None, None
+
+
+async def _run_research_stage(prompt: str, project_id: Optional[str] = None) -> Dict[str, Any]:
+    tool_log = ["🔎 Analyzing Boss request & UX goals"]
+    await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "🔎 Researching your exact brief...", "progress": 32})
+
+    # 1. Antigravity SDK if configured
     if STATE.mode == "sdk" and HAS_AGY_SDK:
         res = await _run_sdk_task(
             "pip",
-            f"Write a concise UX & product research brief (target audience, sitemap, 4 key recommendations) for: {prompt}",
+            f"{_OFFICE_LORE}\nWrite a crisp UX & product research brief faithfully matching: {prompt}",
             False,
         )
-        research_text = res["deliverable"]
-        tool_log = res["toolLog"]
-        backend = res["backend"]
-    elif STATE.mode == "cli" and HAS_AGY_CLI:
-        res = await _run_cli_task("pip", f"Write a concise UX research brief for: {prompt}")
-        research_text = res["deliverable"]
-        tool_log = res["toolLog"]
-        backend = res["backend"]
-    elif os.environ.get("GEMINI_API_KEY", "").strip():
-        await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "✨ Synthesizing Gemini research...", "progress": 68})
-        research_text = await _gemini_text(
-            AGENT_PROFILES["pip"]["system_instructions"],
-            f"Create a crisp UX & market research brief for '{prompt}' with sections: Target Audience, Top 4 UX Recommendations, and Recommended Sitemap.",
-        )
-        backend = f"Gemini ({CHAT_MODEL})"
-    else:
-        await asyncio.sleep(1.3)
-        await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "📋 Packaging executive brief...", "progress": 82})
-        await asyncio.sleep(1.2)
+        title = prompt[:44].strip()
+        return {
+            "title": title,
+            "summary": res["summary"],
+            "highlights": [f"Researched '{prompt[:70]}' via Antigravity SDK.", "Passing brief to Mochi for UI/UX design."],
+            "deliverable": res["deliverable"],
+            "files": ["docs/research-brief.md"],
+            "toolLog": res["toolLog"],
+            "backend": res["backend"],
+        }
 
-    highlights = [
-        f"Audience Goal: Clear value proposition in under 3 seconds with a prominent '{bp['cta']}' call to action.",
-        f"Recommended Navigation: Keep top bar focused on {', '.join(bp['nav'])}.",
-        f"Core Value Pillars: {', '.join(f['title'] for f in bp['features'])}.",
-        f"Ready for Mochi (UI/UX) to translate into visual desktop & mobile mockup pictures.",
-    ]
-    if not research_text:
-        research_text = (
-            f"# Research Brief — {bp['brand']}\n\n"
-            + "\n".join(f"- {h}" for h in highlights)
+    # 2. Live Gemini JSON research (100% faithful to user prompt!)
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        await STATE.broadcast("agent_thought", {"agentId": "pip", "text": f"✨ Researching with {CHAT_MODEL}...", "progress": 64})
+        sys_inst = (
+            f"You are Professor Pip, Lead Researcher & QA Analyst at Wai Yan's Office.\n{_OFFICE_LORE}\n"
+            "Produce a real, specific UX & product research brief tailored 100% to the Boss's exact request. "
+            "Never substitute a different business type! Return ONLY valid JSON: "
+            '{"title": string, "summary": string, "highlights": [string, string, string, string], "deliverable": string}.'
         )
+        data, model_used = await _gemini_json_call(sys_inst, f"Boss Request: {prompt}", max_tokens=4096)
+        if data:
+            title = str(data.get("title") or prompt[:48]).strip()
+            highlights = [str(h) for h in (data.get("highlights") or [])][:4]
+            return {
+                "title": title,
+                "summary": str(data.get("summary") or f"Research complete for {title}! Passing findings to Mochi.").strip(),
+                "highlights": highlights or [f"Completed custom UX research for {title}."],
+                "deliverable": str(data.get("deliverable") or "").strip(),
+                "files": ["docs/research-brief.md"],
+                "toolLog": [f"🔎 Researched exact request with Gemini ({model_used})", "📨 Passed brief to Mochi (UI/UX)"],
+                "backend": f"Live Gemini ({model_used})",
+            }
+
+    # 3. Offline fallback ONLY when no API key is configured
+    bp = infer_blueprint(prompt)
+    await asyncio.sleep(1.2)
+    highlights = [
+        f"Audience Goal: Clear value proposition with a prominent '{bp['cta']}' call to action.",
+        f"Recommended Navigation: {', '.join(bp['nav'])}.",
+        f"Core Pillars: {', '.join(f['title'] for f in bp['features'])}.",
+        "Set GEMINI_API_KEY (or paste in Connect Gemini) for 100% real AI research.",
+    ]
     return {
         "title": bp["brand"],
-        "summary": f"Research complete for \"{bp['brand']}\" ({bp['niche']})! Passing audience insights and sitemap directly to Mochi for visual UI/UX mockups.",
+        "summary": f"Offline demo brief for \"{bp['brand']}\". Passing to Mochi for mockups.",
         "highlights": highlights,
-        "deliverable": research_text,
+        "deliverable": f"# Research Brief — {bp['brand']}\n\n" + "\n".join(f"- {h}" for h in highlights),
         "files": ["docs/research-brief.md"],
         "toolLog": tool_log,
-        "backend": backend,
+        "backend": "Offline Bridge Studio",
     }
 
 
@@ -757,60 +840,103 @@ async def _run_design_stage(
     project_id: str,
     research_summary: str = "",
     feedback: str = "",
+    research_deliverable: str = "",
 ) -> Dict[str, Any]:
-    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "🎨 Mixing custom brand palette...", "progress": 25})
     design_dir = STATE.previews_root / project_id / "design"
+    design_dir.mkdir(parents=True, exist_ok=True)
     url_prefix = f"{STATE.public_base_url}/previews/{project_id}/design"
 
+    # 1. Live Gemini custom visual UI mockups (bespoke SVG artboards + palette + optional Imagen!)
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": f"🎨 Painting custom UI mockups ({CHAT_MODEL})...", "progress": 42})
+        sys_inst = (
+            f"You are Mochi, Lead UI/UX Designer at Wai Yan's Office.\n{_OFFICE_LORE}\n"
+            "Design BESPOKE, visually rich, 100% faithful UI mockup pictures for the Boss's exact request. "
+            "If the Boss asked for team selfies or office characters, draw cute stylized vector portraits inside the SVG! "
+            "Never use external image URLs in SVG—only inline shapes, gradients, paths, text, and emojis.\n"
+            "Return ONLY valid JSON: {\n"
+            '  "title": string, "summary": string, "highlights": [string, string, string, string],\n'
+            '  "palette": [{"name": string, "hex": "#RRGGBB"}],\n'
+            '  "desktopCaption": string, "mobileCaption": string,\n'
+            '  "desktopSvg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 1200 740\\" width=\\"1200\\" height=\\"740\\">...</svg>",\n'
+            '  "mobileSvg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 640 820\\" width=\\"640\\" height=\\"820\\">...</svg>",\n'
+            '  "designSpec": string\n'
+            "}"
+        )
+        res_block = f"Research Brief:\n{research_deliverable or research_summary}\n" if (research_deliverable or research_summary) else ""
+        fb_block = f"BOSS REVISION FEEDBACK: {feedback}" if feedback else ""
+        u_prompt = f"Boss Request: {prompt}\n{res_block}{fb_block}"
+        data, model_used = await _gemini_json_call(sys_inst, u_prompt, max_tokens=12000)
+        if data:
+            title = str(data.get("title") or prompt[:48]).strip()
+            images: List[Dict[str, str]] = []
+            files: List[str] = []
+            tool_log = [f"🎨 Designed bespoke UI mockups with Gemini ({model_used})"]
+
+            ai_img = await _maybe_generate_imagen_hero(design_dir, url_prefix, prompt, title)
+            if ai_img:
+                images.append(ai_img)
+                files.append("design/ai-concept-hero.png")
+                tool_log.append("✨ Generated AI concept artwork via Gemini Imagen")
+
+            d_svg = _sanitize_svg(data.get("desktopSvg", ""))
+            if d_svg:
+                (design_dir / "desktop-mockup.svg").write_text(d_svg, encoding="utf-8")
+                images.append({
+                    "title": f"Desktop UI Mockup — {title}",
+                    "caption": str(data.get("desktopCaption") or f"Custom desktop mockup by Mochi ({model_used})"),
+                    "url": f"{url_prefix}/desktop-mockup.svg?t={int(time.time())}",
+                })
+                files.append("design/desktop-mockup.svg")
+
+            m_svg = _sanitize_svg(data.get("mobileSvg", ""))
+            if m_svg:
+                (design_dir / "mobile-mockup.svg").write_text(m_svg, encoding="utf-8")
+                images.append({
+                    "title": f"Mobile UI Mockup — {title}",
+                    "caption": str(data.get("mobileCaption") or f"Responsive mobile mockup by Mochi ({model_used})"),
+                    "url": f"{url_prefix}/mobile-mockup.svg?t={int(time.time())}",
+                })
+                files.append("design/mobile-mockup.svg")
+
+            palette = [
+                {"name": str(c.get("name", "Color")), "hex": str(c.get("hex", "#2EB89B"))}
+                for c in (data.get("palette") or [])
+                if isinstance(c, dict)
+            ][:6]
+
+            if images:
+                return {
+                    "title": title,
+                    "summary": str(data.get("summary") or f"Designed bespoke visual UI mockups for \"{title}\"! Approve to hand off to Byte.").strip(),
+                    "highlights": [str(h) for h in (data.get("highlights") or [])][:4],
+                    "images": images,
+                    "palette": palette,
+                    "deliverable": str(data.get("designSpec") or json.dumps(palette, indent=2)).strip(),
+                    "files": files,
+                    "toolLog": tool_log,
+                    "backend": f"Live Gemini ({model_used})",
+                }
+
+    # 2. Offline fallback ONLY if no Gemini key is configured
     rendered = render_design_mockups_to_dir(design_dir, url_prefix, prompt, feedback)
     bp = rendered["blueprint"]
-    images = list(rendered["images"])
-    tool_log = [
-        "🎨 Generated Desktop Landing Mockup picture",
-        "📱 Generated Mobile Responsive Preview picture",
-        "💖 Generated Brand Style Guide & Color Swatches",
-    ]
-    backend = "Visual UI Studio"
-
-    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "🖼️ Painting visual UI mockups...", "progress": 62})
-    # Try bonus Imagen hero artwork if live Gemini key allows it
-    ai_img = await _maybe_generate_imagen_hero(design_dir, url_prefix, prompt, bp["brand"])
-    if ai_img:
-        images.insert(0, ai_img)
-        tool_log.insert(0, "✨ Generated AI concept artwork via Gemini Imagen")
-        backend = "Gemini Imagen + Visual Studio"
-    else:
-        await asyncio.sleep(1.3)
-
-    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "✉️ Attaching mockup pictures...", "progress": 92})
     p = bp["palette"]
     tokens_css = (
         f"/* Mochi's Design Tokens for {bp['brand']} */\n"
-        f":root {{\n"
-        f"  --bg: {p['bg']};\n  --surface: {p['surface']};\n  --primary: {p['primary']};\n"
-        f"  --accent: {p['accent']};\n  --ink: {p['ink']};\n}}"
-    )
-    basis = "Professor Pip's research" if research_summary else "your brief"
-    summary = (
-        f"Updated the visual mockup pictures for \"{bp['brand']}\" with your feedback (\"{feedback}\")! Click any picture to zoom, then approve to send straight to Byte."
-        if feedback
-        else f"Ta-da! Based on {basis}, I designed visual UI mockups for \"{bp['brand']}\". Inspect the pictures below and hit Approve to hand off to Byte!"
+        f":root {{\n  --bg: {p['bg']};\n  --surface: {p['surface']};\n  --primary: {p['primary']};\n  --accent: {p['accent']};\n  --ink: {p['ink']};\n}}"
     )
     return {
+        "title": bp["brand"],
         "blueprint": bp,
-        "summary": summary,
-        "highlights": [
-            f"Visual Mockups Attached: {len(images)} crisp high-resolution pictures ready for review.",
-            f"Color System: Primary {p['primary']} + Accent {p['accent']} on {p['bg']} canvas.",
-            f"Layout Focus: Clear '{bp['cta']}' CTA, trust metrics, and responsive mobile view.",
-            f"Revision Applied: {feedback}" if feedback else "Click Approve Design below to automatically trigger Byte (Developer).",
-        ],
-        "images": images,
+        "summary": f"Offline demo mockups for \"{bp['brand']}\". Set GEMINI_API_KEY for 100% custom AI designs!",
+        "highlights": [f"Color System: {p['primary']} + {p['accent']}", "Click Approve Design below to trigger Byte (Developer)."],
+        "images": rendered["images"],
         "palette": rendered["palette"],
         "deliverable": tokens_css,
         "files": rendered["files"],
-        "toolLog": tool_log,
-        "backend": backend,
+        "toolLog": ["🎨 Rendered offline studio mockups"],
+        "backend": "Offline Visual Studio",
     }
 
 
@@ -821,24 +947,30 @@ async def _run_dev_stage(
     design_spec: str = "",
     research_text: str = "",
     feedback: str = "",
+    project_title: str = "",
 ) -> Dict[str, Any]:
-    bp = infer_blueprint(prompt, feedback)
     site_dir = STATE.previews_root / project_id / "site"
     site_dir.mkdir(parents=True, exist_ok=True)
     tool_log: List[str] = []
     backend = "Live Localhost Builder"
+    title = project_title or prompt[:48]
+    summary = ""
+    highlights: List[str] = []
 
     await STATE.broadcast("agent_thought", {"agentId": "byte", "text": "⌨️ Coding approved UI design...", "progress": 28})
     html_code: Optional[str] = None
 
-    # 1. If Antigravity SDK is live & allowed to write, let Byte build in the target folder
+    # 1. Antigravity SDK if enabled & write-allowed
     if STATE.mode == "sdk" and HAS_AGY_SDK and allow_write:
+        fb_note = f"Boss revision feedback: {feedback}" if feedback else ""
         sdk_prompt = (
+            f"{_OFFICE_LORE}\n"
             f"Build a complete, self-contained, polished responsive website in `{site_dir}/index.html` "
-            f"(inline CSS and vanilla JS so it works directly when served statically) for: {prompt}.\n"
-            f"Follow these approved design tokens:\n{design_spec}\n"
-            f"Research insights:\n{research_text[:1000]}\n"
-            f"{f'Boss revision feedback: {feedback}' if feedback else ''}"
+            f"(inline CSS & vanilla JS, rich inline SVGs for any illustrations/selfies, no broken external images) "
+            f"faithfully fulfilling: {prompt}.\n"
+            f"Approved design spec:\n{design_spec}\n"
+            f"Research brief:\n{research_text[:1500]}\n"
+            f"{fb_note}"
         )
         res = await _run_sdk_task("byte", sdk_prompt, True, target_dir=site_dir)
         tool_log.extend(res["toolLog"])
@@ -847,28 +979,35 @@ async def _run_dev_stage(
         if idx_file.exists():
             html_code = idx_file.read_text(encoding="utf-8", errors="replace")
 
-    # 2. Otherwise if Gemini key is available, generate bespoke interactive HTML directly!
-    if not html_code and HAS_GENAI and os.environ.get("GEMINI_API_KEY"):
-        await STATE.broadcast("agent_thought", {"agentId": "byte", "text": "✨ Generating site with Gemini...", "progress": 58})
-        gen_prompt = (
-            f"Create a complete, polished, modern, single-file responsive HTML5 website (with inline <style> and interactive <script>) for: {prompt}.\n"
-            f"Brand name: {bp['brand']}. Use these exact CSS colors:\n{design_spec or json.dumps(bp['palette'])}\n"
-            f"{f'Incorporate this feedback: {feedback}' if feedback else ''}\n"
-            "Return ONLY raw valid HTML starting with <!doctype html> and ending with </html> (no markdown fences)."
+    # 2. Live Gemini bespoke interactive website builder!
+    if not html_code and os.environ.get("GEMINI_API_KEY", "").strip():
+        await STATE.broadcast("agent_thought", {"agentId": "byte", "text": f"✨ Building real site with {CHAT_MODEL}...", "progress": 56})
+        sys_inst = (
+            f"You are Byte, Lead Full-Stack Developer at Wai Yan's Office.\n{_OFFICE_LORE}\n"
+            "Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> & <script>) "
+            "matching 100% of the Boss's request, Pip's research, and Mochi's approved design.\n"
+            "CRITICAL: Never use external image URLs that might break; draw expressive custom INLINE <svg> artwork/selfies/icons directly in the HTML!\n"
+            'Return ONLY valid JSON: {"title": string, "summary": string, "highlights": [string, string, string], "html": "<!doctype html>...</html>"}.'
         )
-        raw = await _gemini_text(AGENT_PROFILES["byte"]["system_instructions"], gen_prompt)
-        if raw:
-            cleaned = re.sub(r"^```(?:html)?\s*|\s*```$", "", raw.strip(), flags=re.I)
-            if "<html" in cleaned.lower() and "</html>" in cleaned.lower():
-                html_code = cleaned
-                tool_log.append(f"✨ Generated custom interactive site with Gemini ({CHAT_MODEL})")
-                backend = f"Gemini ({CHAT_MODEL}) + Localhost"
+        r_block = f"Research Brief:\n{research_text[:2000]}\n" if research_text else ""
+        d_block = f"Approved Design Spec:\n{design_spec[:2000]}\n" if design_spec else ""
+        f_block = f"BOSS REVISION FEEDBACK: {feedback}" if feedback else ""
+        u_prompt = f"Boss Request: {prompt}\n{r_block}{d_block}{f_block}"
+        data, model_used = await _gemini_json_call(sys_inst, u_prompt, max_tokens=16384)
+        if data and data.get("html") and "<html" in str(data["html"]).lower():
+            html_code = str(data["html"]).strip()
+            title = str(data.get("title") or title).strip()
+            summary = str(data.get("summary") or "").strip()
+            highlights = [str(h) for h in (data.get("highlights") or [])][:4]
+            tool_log.append(f"✨ Built custom interactive site from scratch with Gemini ({model_used})")
+            backend = f"Live Gemini ({model_used}) + Localhost"
 
-    # 3. High-craft tailored fallback so Byte ALWAYS launches a crisp working site on localhost!
+    # 3. Offline fallback ONLY when no Gemini key is set
     if not html_code:
-        await asyncio.sleep(1.3)
+        bp = infer_blueprint(prompt, feedback)
+        title = bp["brand"]
         html_code = render_fallback_website_html(prompt, feedback)
-        tool_log.append("⌨️ Compiled responsive HTML5/CSS3/JS matching Mochi's approved tokens")
+        tool_log.append("⌨️ Compiled offline fallback template (set GEMINI_API_KEY for real AI builds)")
 
     index_path = site_dir / "index.html"
     index_path.write_text(html_code, encoding="utf-8")
@@ -879,14 +1018,14 @@ async def _run_dev_stage(
     tool_log.append(f"🌐 Started live HTTP server at {preview_url}")
 
     return {
-        "summary": (
-            f"Updated and reloaded \"{bp['brand']}\" live at {preview_url} with your feedback (\"{feedback}\")!"
+        "title": title,
+        "summary": summary or (
+            f"Updated \"{title}\" live at {preview_url} with your feedback (\"{feedback}\")!"
             if feedback
-            else f"Your \"{bp['brand']}\" website is live on {preview_url}! Built directly from Mochi's approved mockups—click Open Live Site or test it right inside Boss Mail!"
+            else f"Your \"{title}\" website is live on {preview_url}! Built directly from Mochi's approved mockups—click Open Live Site or test it right inside Boss Mail!"
         ),
-        "highlights": [
+        "highlights": highlights or [
             f"Live Localhost Running: {preview_url} (click to inspect in a full browser tab).",
-            f"Matched Mochi's approved color tokens and responsive layout for {bp['brand']}.",
             f"Saved locally at: {index_path}",
         ],
         "previewUrl": preview_url,
@@ -1204,11 +1343,10 @@ async def dispatch_agent_work(agent_id: str, req: DispatchRequest) -> Dict[str, 
     project_obj = None
 
     if req.action == "start_project" or profile.get("is_pm"):
-        bp = infer_blueprint(task_text)
         pid = f"proj-{uuid.uuid4().hex[:6]}"
         project_obj = {
             "id": pid,
-            "title": bp["brand"],
+            "title": (task_text[:42] + "...") if len(task_text) > 45 else task_text,
             "prompt": task_text,
             "stage": "research",
             "allow_write": allow_write,
@@ -1248,11 +1386,10 @@ async def talk_to_agent(agent_id: str, req: TalkRequest) -> Dict[str, Any]:
     project_obj = None
     if action == "start_project" or (profile.get("is_pm") and action == "start_task"):
         action = "start_project"
-        bp = infer_blueprint(task_text)
         pid = f"proj-{uuid.uuid4().hex[:6]}"
         project_obj = {
             "id": pid,
-            "title": bp["brand"],
+            "title": (task_text[:42] + "...") if len(task_text) > 45 else task_text,
             "prompt": task_text,
             "stage": "research",
             "allow_write": allow_write,
@@ -1333,8 +1470,16 @@ async def review_email(email_id: str, req: EmailReviewRequest) -> Dict[str, Any]
             STATE.agent_states["mochi"] = "working"
             await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "working", "statusText": "Revising UI mockups..."})
             started = time.monotonic()
-            design = await _run_design_stage(proj["prompt"], project_id, (proj.get("research") or {}).get("summary", ""), feedback=feedback)
+            design = await _run_design_stage(
+                proj["prompt"],
+                project_id,
+                (proj.get("research") or {}).get("summary", ""),
+                research_deliverable=(proj.get("research") or {}).get("deliverable", ""),
+                feedback=feedback,
+            )
             proj["design"] = design
+            if design.get("title"):
+                proj["title"] = design["title"]
             proj["stage"] = "awaiting_design_approval"
             STATE.agent_states["mochi"] = "idle"
             await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "idle", "statusText": "Updated mockups sent!"})

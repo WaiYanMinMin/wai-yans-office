@@ -1,6 +1,13 @@
 import { getAgentById } from './agents.js';
 import { classifyIntent, generateLocalSmallTalk } from './chatBrain.js';
-import { callGeminiDirect, listAvailableGeminiModels, testGeminiKey } from './geminiDirect.js';
+import {
+  callGeminiDirect,
+  listAvailableGeminiModels,
+  runGeminiBuildWebsite,
+  runGeminiDesignMockups,
+  runGeminiResearch,
+  testGeminiKey,
+} from './geminiDirect.js';
 import {
   buildInteractiveWebsite,
   buildResearchBrief,
@@ -381,13 +388,15 @@ export class AntigravityClient {
         const action = ai.action;
         const taskText = ai.task || message;
 
+        const canBridgeExecuteAi = this.connected && (this.bridgeHasGemini || this.bridgeMode === 'antigravity_sdk');
+
         if (action === 'start_project' || (agent.isPM && action === 'start_task')) {
-          const dispatched = await this._dispatchTaskToBridge(agentId, 'start_project', taskText);
-          project = dispatched?.project || this._startDemoPmPipeline(taskText);
+          const dispatched = canBridgeExecuteAi ? await this._dispatchTaskToBridge(agentId, 'start_project', taskText) : null;
+          project = dispatched?.project || this._startLiveGeminiPmPipeline(taskText);
         } else if (action === 'start_task') {
-          const dispatched = await this._dispatchTaskToBridge(agentId, 'start_task', taskText);
+          const dispatched = canBridgeExecuteAi ? await this._dispatchTaskToBridge(agentId, 'start_task', taskText) : null;
           if (!dispatched) {
-            this._scheduleDemoSingleTask(agent, taskText);
+            this._runLiveGeminiSingleTask(agent, taskText);
           }
         }
 
@@ -743,14 +752,337 @@ export class AntigravityClient {
     }, totalMs);
   }
 
+  // =========================================================================
+  // 100% REAL GEMINI EXECUTION PIPELINE (Zero hardcoded cafe/preset templates!)
+  // =========================================================================
+
+  _startLiveGeminiPmPipeline(prompt) {
+    const pid = `proj-${Date.now().toString(36)}`;
+    const initialTitle = prompt.length > 44 ? `${prompt.slice(0, 41)}...` : prompt;
+    const project = {
+      id: pid,
+      title: initialTitle,
+      prompt,
+      stage: 'research',
+      isLiveGemini: true,
+      research: null,
+      design: null,
+      dev: null,
+      createdAt: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+    };
+    this.projects.set(pid, project);
+    this.activeProjectId = pid;
+    this.handlers.onProjectUpdated?.(project);
+    this.handlers.onAgentState?.('barnaby', 'coordinating', 'PM: Pip researching...', 20);
+
+    (async () => {
+      const pipStarted = performance.now();
+      this.handlers.onAgentState?.('pip', 'working', `🔎 Researching via ${this.geminiModel}...`, 32);
+      try {
+        const research = await runGeminiResearch({
+          apiKey: this.geminiApiKey,
+          preferredModel: this.geminiModel,
+          prompt,
+        });
+        project.research = research;
+        project.title = research.title || project.title;
+        this.handlers.onAgentState?.('pip', 'idle', 'Research sent to Mochi!', 100);
+        this.handlers.onProjectUpdated?.(project);
+
+        const researchEmail = this._makeEmail('pip', {
+          subject: `Research Brief: ${project.title}`,
+          prompt,
+          summary: research.summary,
+          highlights: research.highlights,
+          deliverable: research.deliverable,
+          files: research.files,
+          backend: `Live Gemini (${research.model})`,
+          toolLog: [
+            `🔎 Analyzed Boss request with ${research.model}`,
+            '📚 Synthesized custom UX structure & audience brief',
+            '📨 Passed real research brief to Mochi (UI/UX)',
+          ],
+          durationSec: Number(((performance.now() - pipStarted) / 1000).toFixed(1)),
+          stage: 'research',
+          projectId: pid,
+          projectTitle: project.title,
+          requiresApproval: false,
+        });
+        this._pushEmail(researchEmail);
+
+        this.handlers.onPmAnnouncement?.(
+          'barnaby',
+          `Professor Pip finished real research for ${project.title}! Passing his findings over to Mochi to design bespoke visual mockups!`
+        );
+
+        await this._runLiveGeminiMochiDesignStage(pid);
+      } catch (err) {
+        this.handlers.onAgentState?.('pip', 'idle', 'Research error', 0);
+        this.handlers.onAgentState?.('barnaby', 'idle', 'Pipeline paused', 0);
+        this._pushEmail(
+          this._makeEmail('pip', {
+            subject: `Research Error: ${project.title}`,
+            prompt,
+            summary: `Could not complete Gemini research (${err?.message || err}). Check your API key or model in Connect Gemini.`,
+            deliverable: String(err?.stack || err),
+            backend: `Gemini Error`,
+            stage: 'research',
+            projectId: pid,
+            projectTitle: project.title,
+          })
+        );
+      }
+    })();
+
+    return project;
+  }
+
+  async _runLiveGeminiMochiDesignStage(projectId, feedback = '') {
+    const project = this.projects.get(projectId);
+    if (!project) return;
+
+    project.stage = 'design';
+    this.handlers.onProjectUpdated?.(project);
+    this.handlers.onAgentState?.('barnaby', 'coordinating', 'PM: Mochi designing...', 52);
+
+    const started = performance.now();
+    this.handlers.onAgentState?.(
+      'mochi',
+      'working',
+      feedback ? `🎨 Revising mockups via ${this.geminiModel}...` : `🎨 Designing visual mockups via ${this.geminiModel}...`,
+      45
+    );
+
+    try {
+      const design = await runGeminiDesignMockups({
+        apiKey: this.geminiApiKey,
+        preferredModel: this.geminiModel,
+        prompt: project.prompt,
+        researchBrief: project.research,
+        feedback,
+      });
+      project.design = design;
+      project.title = design.title || project.title;
+      project.stage = 'awaiting_design_approval';
+      this.handlers.onAgentState?.('mochi', 'idle', 'Mockups in Boss Mail!', 100);
+      this.handlers.onAgentState?.('barnaby', 'coordinating', 'Waiting for Boss approval', 68);
+      this.handlers.onProjectUpdated?.(project);
+
+      const designEmail = this._makeEmail('mochi', {
+        subject: feedback ? `Revised Mockups: ${project.title}` : `Design Mockups Ready: ${project.title}`,
+        prompt: project.prompt,
+        summary: design.summary,
+        highlights: design.highlights,
+        images: design.images,
+        palette: design.palette,
+        deliverable: design.deliverable,
+        files: design.files,
+        backend: `Live Gemini (${design.model})`,
+        toolLog: [
+          `🎨 Generated custom UI/UX visual artboards with ${design.model}`,
+          `🖼️ Created ${design.images.length} visual mockup picture(s) specifically for "${project.title}"`,
+          '📨 Sent to Boss Mail for visual approval',
+        ],
+        durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+        stage: 'design_approval',
+        projectId,
+        projectTitle: project.title,
+        requiresApproval: true,
+      });
+      this._pushEmail(designEmail);
+
+      this.handlers.onPmAnnouncement?.(
+        'barnaby',
+        `Mochi just sent bespoke visual UI mockups for ${project.title} to your Boss Mail! Take a look—once you approve, Byte will build the real site!`
+      );
+    } catch (err) {
+      this.handlers.onAgentState?.('mochi', 'idle', 'Design error', 0);
+      this._pushEmail(
+        this._makeEmail('mochi', {
+          subject: `Design Error: ${project.title}`,
+          prompt: project.prompt,
+          summary: `Gemini hit a snag while generating mockups (${err?.message || err}). You can click Revise Pictures to retry!`,
+          deliverable: String(err?.stack || err),
+          backend: 'Gemini Error',
+          stage: 'design_approval',
+          projectId,
+          projectTitle: project.title,
+          requiresApproval: true,
+        })
+      );
+    }
+  }
+
+  async _runLiveGeminiByteDevStage(projectId, feedback = '') {
+    const project = this.projects.get(projectId);
+    if (!project) return;
+
+    project.stage = 'development';
+    this.handlers.onProjectUpdated?.(project);
+    this.handlers.onAgentState?.('barnaby', 'coordinating', 'PM: Byte coding site...', 84);
+    this.handlers.onPmAnnouncement?.(
+      'barnaby',
+      feedback
+        ? `Got it Boss! Passing your tweaks for ${project.title} straight to Byte!`
+        : `Design approved! Handing Mochi's mockups to Byte to code the real ${project.title} website right now!`
+    );
+
+    const started = performance.now();
+    this.handlers.onAgentState?.('byte', 'working', `⌨️ Coding real site with ${this.geminiModel}...`, 48);
+
+    try {
+      const built = await runGeminiBuildWebsite({
+        apiKey: this.geminiApiKey,
+        preferredModel: this.geminiModel,
+        prompt: project.prompt,
+        researchBrief: project.research,
+        designData: project.design,
+        feedback,
+      });
+
+      const blobUrl = URL.createObjectURL(new Blob([built.previewHtml], { type: 'text/html' }));
+      project.dev = { ...built, previewUrl: blobUrl };
+      project.stage = 'live_preview';
+      this.handlers.onAgentState?.('byte', 'idle', 'Live website in Boss Mail!', 100);
+      this.handlers.onAgentState?.('barnaby', 'coordinating', 'Site live! Ready to ship', 95);
+      this.handlers.onProjectUpdated?.(project);
+
+      const devEmail = this._makeEmail('byte', {
+        subject: feedback ? `Updated Live Site: ${project.title}` : `Live Website Ready: ${project.title}`,
+        prompt: project.prompt,
+        summary: built.summary,
+        highlights: built.highlights,
+        previewUrl: blobUrl,
+        previewHtml: built.previewHtml,
+        deliverable: built.deliverable,
+        files: built.files,
+        backend: `Live Gemini (${built.model})`,
+        toolLog: [
+          `⌨️ Built bespoke HTML5/CSS3/JS website with ${built.model}`,
+          "🎨 Applied Mochi's approved design tokens & visual direction",
+          '🌐 Launched live interactive preview in Boss Mail',
+        ],
+        durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+        stage: 'dev_delivery',
+        projectId,
+        projectTitle: project.title,
+        requiresApproval: true,
+      });
+      this._pushEmail(devEmail);
+    } catch (err) {
+      this.handlers.onAgentState?.('byte', 'idle', 'Build error', 0);
+      this._pushEmail(
+        this._makeEmail('byte', {
+          subject: `Build Error: ${project.title}`,
+          prompt: project.prompt,
+          summary: `Byte hit a Gemini error while building (${err?.message || err}). Hit Update Site to retry!`,
+          deliverable: String(err?.stack || err),
+          backend: 'Gemini Error',
+          stage: 'dev_delivery',
+          projectId,
+          projectTitle: project.title,
+          requiresApproval: true,
+        })
+      );
+    }
+  }
+
+  async _runLiveGeminiSingleTask(agent, prompt, feedback = '') {
+    const started = performance.now();
+    this.handlers.onAgentState?.(agent.id, 'working', `✨ Working via ${this.geminiModel}...`, 40);
+    try {
+      let email;
+      if (agent.id === 'mochi') {
+        const design = await runGeminiDesignMockups({
+          apiKey: this.geminiApiKey,
+          preferredModel: this.geminiModel,
+          prompt,
+          feedback,
+        });
+        email = this._makeEmail('mochi', {
+          subject: `UI Mockups: ${design.title}`,
+          prompt,
+          summary: design.summary,
+          highlights: design.highlights,
+          images: design.images,
+          palette: design.palette,
+          deliverable: design.deliverable,
+          files: design.files,
+          backend: `Live Gemini (${design.model})`,
+          toolLog: [`🎨 Created ${design.images.length} custom visual mockup(s) with ${design.model}`],
+          durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+          stage: 'design_approval',
+          requiresApproval: true,
+        });
+      } else if (agent.id === 'byte') {
+        const built = await runGeminiBuildWebsite({
+          apiKey: this.geminiApiKey,
+          preferredModel: this.geminiModel,
+          prompt,
+          feedback,
+        });
+        const blobUrl = URL.createObjectURL(new Blob([built.previewHtml], { type: 'text/html' }));
+        email = this._makeEmail('byte', {
+          subject: `Live Website Ready: ${built.title}`,
+          prompt,
+          summary: built.summary,
+          highlights: built.highlights,
+          previewUrl: blobUrl,
+          previewHtml: built.previewHtml,
+          deliverable: built.deliverable,
+          files: built.files,
+          backend: `Live Gemini (${built.model})`,
+          toolLog: [`⌨️ Built real interactive website with ${built.model}`],
+          durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+          stage: 'dev_delivery',
+          requiresApproval: true,
+        });
+      } else {
+        const research = await runGeminiResearch({
+          apiKey: this.geminiApiKey,
+          preferredModel: this.geminiModel,
+          prompt,
+        });
+        email = this._makeEmail('pip', {
+          subject: `Research Brief: ${research.title}`,
+          prompt,
+          summary: research.summary,
+          highlights: research.highlights,
+          deliverable: research.deliverable,
+          files: research.files,
+          backend: `Live Gemini (${research.model})`,
+          toolLog: [`🔎 Generated real research brief with ${research.model}`],
+          durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+          stage: 'research',
+          requiresApproval: false,
+        });
+      }
+      this.handlers.onAgentState?.(agent.id, 'idle', 'Email sent to Boss!', 100);
+      this._pushEmail(email);
+    } catch (err) {
+      this.handlers.onAgentState?.(agent.id, 'idle', 'Error', 0);
+      this._pushEmail(
+        this._makeEmail(agent.id, {
+          subject: `Task Error: ${prompt.slice(0, 40)}`,
+          prompt,
+          summary: `Gemini encountered an error (${err?.message || err}).`,
+          deliverable: String(err?.stack || err),
+          backend: 'Gemini Error',
+          durationSec: Number(((performance.now() - started) / 1000).toFixed(1)),
+        })
+      );
+    }
+  }
+
   _makeEmail(agentId, fields) {
     const agent = getAgentById(agentId);
     const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     return {
       id: `mail-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      _local: true,
       agentId,
       fromName: `${agent.name} (${agent.role})`,
-      backend: this.hasLiveGemini() ? `Gemini (${this.geminiModel}) + Studio` : 'Offline Studio Mode',
+      backend: this.hasLiveGemini() ? `Live Gemini (${this.geminiModel})` : 'Offline Studio Mode',
       timestamp: timeStr,
       read: false,
       status: 'pending_review',
@@ -775,7 +1107,7 @@ export class AntigravityClient {
     email.read = true;
     email.status = action === 'approve' ? 'approved' : 'revision_requested';
 
-    if (this.connected && !this.forceDemo) {
+    if (this.connected && !this.forceDemo && !email._local) {
       try {
         await fetch(`${this.bridgeUrl}/api/emails/${emailId}/review`, {
           method: 'POST',
@@ -789,25 +1121,36 @@ export class AntigravityClient {
       return;
     }
 
+    const useLiveGemini = Boolean(!this.forceDemo && this.geminiApiKey.trim());
+
     if (action === 'approve') {
       this.handlers.onAgentState?.(email.agentId, 'celebrating', 'Woohoo! Approved! ★', 100);
 
       if (email.stage === 'design_approval') {
         if (email.projectId && this.projects.has(email.projectId)) {
-          this._runDemoByteDevStage(email.projectId);
+          const proj = this.projects.get(email.projectId);
+          if (useLiveGemini || proj.isLiveGemini) {
+            this._runLiveGeminiByteDevStage(email.projectId);
+          } else {
+            this._runDemoByteDevStage(email.projectId);
+          }
         } else {
           const pid = `proj-${Date.now().toString(36)}`;
-          const bp = inferProjectBlueprint(email.prompt);
           const proj = {
             id: pid,
-            title: bp.brand,
+            title: email.projectTitle || email.subject.replace(/^UI Mockups:\s*/i, ''),
             prompt: email.prompt,
             stage: 'development',
-            design: { blueprint: bp, images: email.images, palette: email.palette, deliverable: email.deliverable },
+            isLiveGemini: useLiveGemini,
+            design: { title: email.projectTitle, images: email.images, palette: email.palette, deliverable: email.deliverable },
           };
           this.projects.set(pid, proj);
           this.activeProjectId = pid;
-          this._runDemoByteDevStage(pid);
+          if (useLiveGemini) {
+            this._runLiveGeminiByteDevStage(pid);
+          } else {
+            this._runDemoByteDevStage(pid);
+          }
         }
       } else if (email.stage === 'dev_delivery' && email.projectId && this.projects.has(email.projectId)) {
         const proj = this.projects.get(email.projectId);
@@ -817,13 +1160,25 @@ export class AntigravityClient {
       }
     } else {
       if (email.stage === 'design_approval' && email.projectId && this.projects.has(email.projectId)) {
-        this._runDemoMochiDesignStage(email.projectId, feedback || 'Make it even fresher');
+        if (useLiveGemini) {
+          this._runLiveGeminiMochiDesignStage(email.projectId, feedback || 'Make it even fresher');
+        } else {
+          this._runDemoMochiDesignStage(email.projectId, feedback || 'Make it even fresher');
+        }
       } else if (email.stage === 'dev_delivery' && email.projectId && this.projects.has(email.projectId)) {
-        this._runDemoByteDevStage(email.projectId, feedback || 'Polish the layout');
+        if (useLiveGemini) {
+          this._runLiveGeminiByteDevStage(email.projectId, feedback || 'Polish the layout');
+        } else {
+          this._runDemoByteDevStage(email.projectId, feedback || 'Polish the layout');
+        }
       } else {
         const agent = getAgentById(email.agentId);
         if (agent) {
-          this._scheduleDemoSingleTask(agent, email.prompt, feedback || 'Refine and polish');
+          if (useLiveGemini) {
+            this._runLiveGeminiSingleTask(agent, email.prompt, feedback || 'Refine and polish');
+          } else {
+            this._scheduleDemoSingleTask(agent, email.prompt, feedback || 'Refine and polish');
+          }
         }
       }
     }

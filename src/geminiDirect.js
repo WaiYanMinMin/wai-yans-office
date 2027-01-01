@@ -1,8 +1,11 @@
 /**
- * Direct Browser Gemini REST Client for Wai Yan's Office.
+ * Direct Browser Gemini REST Client & Real Multi-Agent Execution Engine for Wai Yan's Office.
  *
- * Supports the latest Gemini 4 / Helium / 3.8 / 2.5 models (including thinking models),
- * live model discovery via the user's own API key, and natural human-like conversation.
+ * Powers:
+ *  1. Real human-like multi-turn conversation (Barnaby, Pip, Mochi, Byte)
+ *  2. Professor Pip — Real Gemini UX & Product Research Briefs
+ *  3. Mochi — Real Gemini Visual UI/UX Mockup Pictures (bespoke SVG artboards + optional Gemini image gen)
+ *  4. Byte — Real Gemini Full-Stack Interactive Website Builder (complete HTML/CSS/JS)
  */
 
 import { getAgentById } from './agents.js';
@@ -18,6 +21,16 @@ export const CURATED_MODELS = [
 ];
 
 const MODEL_FALLBACKS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
+const OFFICE_LORE = [
+  "Company / Office Name: Wai Yan's Office (a creative AI product studio & walkable 3D workspace).",
+  'Team Members:',
+  '- Wai Yan (Founder & Boss): charismatic leader with stylish curly fringe hair and dark blazer.',
+  '- Barnaby (Project Manager): laid-back duck in cool dark indoor sunglasses, orange headphones, and brown sugar boba tea who orchestrates the whole team.',
+  '- Professor Pip (Research & QA): sharp owl detective with round spectacles, bowtie, and Earl Grey tea.',
+  '- Mochi (UI/UX Designer): bubbly creative designer with cat ears, beret, warm pastel style, and cat named Pixel.',
+  '- Byte (Full-Stack Developer): energetic engineer with a yellow beanie, glasses, mint hoodie, and iced espresso.',
+].join('\n');
 
 const PERSONALITIES = {
   byte: [
@@ -51,24 +64,25 @@ export function buildHumanSystemPrompt(agentId, activeProject = null) {
 
   const actionGuide = agent?.isPM
     ? [
-        'Return action "start_project" ONLY when Wai Yan explicitly asks you to create, build, make, design, or kick off a website, app, or team project (for example "make me a website", "build a coffee shop site").',
-        'When returning "start_project", put a clear project description in "task" and in "reply" naturally confirm that you are sending Professor Pip to research first, then Mochi for visual mockups, then Byte after approval.',
+        'Return action "start_project" ONLY when Wai Yan asks you to create, build, make, design, or kick off a website, landing page, app, or team project.',
+        'When returning "start_project", write a DETAILED, faithful project brief in "task" capturing EVERY specific requirement Wai Yan mentioned (brand/company, sections, selfies, style, features—do not drop details!). In "reply", naturally confirm you are sending Professor Pip to research first, then Mochi for visual mockups, then Byte after Boss approval.',
         'For EVERYTHING else—greetings, small talk, personal questions, opinions, jokes, venting, asking about your day, brainstorming, follow-up questions—return action "chat" and just have a genuinely great human conversation!',
       ].join(' ')
     : [
         'Return action "start_task" ONLY when Wai Yan clearly asks you to do concrete work right now in your specialty (coding/building for Byte, designing UI mockups for Mochi, researching/auditing for Pip).',
-        'When returning "start_task", put the task summary in "task" and in "reply" confirm naturally that you are on it and will email their Boss PC when done.',
+        'When returning "start_task", put the exact detailed task summary in "task" and in "reply" confirm naturally that you are on it and will email their Boss PC when done.',
         'For EVERYTHING else—small talk, greetings, feelings, random topics, life, hobbies, jokes, opinions, follow-ups—return action "chat" and converse naturally like a real person!',
       ].join(' ');
 
   return [
     PERSONALITIES[agentId] || `You are ${agent?.name || 'an AI teammate'}, ${agent?.role || 'teammate'} at Wai Yan's Office.`,
     `Your role is ${agent?.role || 'Teammate'}. The person talking to you is Wai Yan (your Boss and friend), who walked over to your desk.`,
-    `Your teammates are Barnaby (Project Manager), Professor Pip (Research & QA), Mochi (UI/UX Designer), and Byte (Full-Stack Developer). ${projectNote}`,
+    OFFICE_LORE,
+    projectNote,
     '',
     'CRITICAL CONVERSATION STYLE:',
-    '- Respond directly and thoughtfully to the SPECIFIC thing Wai Yan just said—never give generic filler replies like "always fun chatting with you" or "tell me whenever you want a task".',
-    '- Sound like a real human coworker chatting face-to-face: natural phrasing, varied tone, occasional brief follow-up question when it fits the flow.',
+    '- Respond directly and thoughtfully to the SPECIFIC thing Wai Yan just said—never give generic filler replies.',
+    '- Sound like a real human coworker chatting face-to-face: natural phrasing, varied tone, occasional brief follow-up question when it fits.',
     '- Because your reply is read aloud by voice synthesis, keep it concise and natural (1 to 3 spoken sentences), plain text only—no markdown, no asterisks, no bullet lists, no emojis, no code blocks.',
     `- ${actionGuide}`,
     '',
@@ -76,7 +90,7 @@ export function buildHumanSystemPrompt(agentId, activeProject = null) {
   ].join('\n');
 }
 
-function parseJsonReply(rawText) {
+function parseJsonStrict(rawText) {
   const cleaned = String(rawText || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -93,60 +107,48 @@ function parseJsonReply(rawText) {
         // fall through
       }
     }
-    if (cleaned.length > 0 && !cleaned.startsWith('{')) {
-      return { reply: cleaned, action: 'chat', task: '' };
-    }
     return null;
   }
 }
 
-/**
- * Fetches all Gemini models available on the user's API key that support generateContent.
- */
-export async function listAvailableGeminiModels(apiKey) {
-  const key = String(apiKey || '').trim();
-  if (!key) return [];
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error?.message || `HTTP ${res.status}`);
-  }
-  const models = (data.models || [])
-    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-    .map((m) => ({
-      id: String(m.name || '').replace(/^models\//, ''),
-      label: m.displayName ? `${m.displayName} (${String(m.name || '').replace(/^models\//, '')})` : String(m.name || '').replace(/^models\//, ''),
-    }))
-    .filter((m) => /^gemini/i.test(m.id) && !/embedding|tts|transcribe|imagen|veo|live/i.test(m.id));
-  return models;
+function toSvgDataUrl(svg) {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
 }
 
-export async function callGeminiDirect({
+function sanitizeSvg(rawSvg) {
+  if (!rawSvg) return null;
+  let s = String(rawSvg)
+    .trim()
+    .replace(/^```(?:svg|xml|html)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = s.indexOf('<svg');
+  const end = s.lastIndexOf('</svg>');
+  if (start === -1 || end === -1) return null;
+  s = s.slice(start, end + 6);
+  if (!/xmlns=/.test(s)) {
+    s = s.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  // Remove any script tags inside SVG for safety
+  s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+  return s;
+}
+
+/**
+ * Low-level Gemini generateContent caller with thinking-part filtering and model fallback.
+ */
+async function generateGeminiRaw({
   apiKey,
   preferredModel = 'gemini-helium',
-  agentId,
-  message,
-  history = [],
-  activeProject = null,
+  systemInstruction,
+  contents,
+  jsonMode = false,
+  temperature = 0.85,
+  maxOutputTokens = 4096,
   allowFallback = true,
 }) {
   const key = String(apiKey || '').trim();
-  if (!key) {
-    throw new Error('No Gemini API key configured.');
-  }
-
-  const contents = [];
-  for (const turn of history.slice(-18)) {
-    const t = String(turn.text || '').trim();
-    if (!t) continue;
-    contents.push({
-      role: turn.role === 'model' ? 'model' : 'user',
-      parts: [{ text: t }],
-    });
-  }
-  contents.push({ role: 'user', parts: [{ text: message }] });
+  if (!key) throw new Error('No Gemini API key configured.');
 
   const modelsToTry = allowFallback
     ? [preferredModel, ...MODEL_FALLBACKS.filter((m) => m !== preferredModel)]
@@ -156,20 +158,16 @@ export async function callGeminiDirect({
   for (const model of modelsToTry) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
     try {
+      const generationConfig = { temperature, maxOutputTokens };
+      if (jsonMode) generationConfig.responseMimeType = 'application/json';
+
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: buildHumanSystemPrompt(agentId, activeProject) }],
-          },
+          systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: {
-            temperature: 0.9,
-            // Generous budget so thinking models (Gemini 4 Carbon/Neon, Helium, 2.5 Pro) never truncate!
-            maxOutputTokens: 4096,
-            responseMimeType: 'application/json',
-          },
+          generationConfig,
         }),
       });
 
@@ -186,21 +184,13 @@ export async function callGeminiDirect({
         continue;
       }
 
-      // Skip internal thought parts (if returned) and read the actual answer text
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const nonThought = parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
-      const text = nonThought || parts.map((p) => p.text || '').join('');
-      const parsed = parseJsonReply(text);
-      if (parsed && parsed.reply) {
-        const action = ['chat', 'start_task', 'start_project'].includes(parsed.action) ? parsed.action : 'chat';
-        return {
-          reply: String(parsed.reply).trim(),
-          action,
-          task: String(parsed.task || '').trim(),
-          model,
-        };
+      const text = (nonThought || parts.map((p) => p.text || '').join('')).trim();
+      if (text) {
+        return { text, model };
       }
-      lastError = new Error(`${model}: Empty or unparseable response`);
+      lastError = new Error(`${model}: Empty response`);
     } catch (err) {
       lastError = err;
       if (/Invalid Gemini API key|auth error/i.test(String(err?.message || ''))) {
@@ -212,8 +202,81 @@ export async function callGeminiDirect({
   throw lastError || new Error('Could not reach Gemini API.');
 }
 
+/**
+ * Fetches all Gemini models available on the user's API key that support generateContent.
+ */
+export async function listAvailableGeminiModels(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) return [];
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  }
+  return (data.models || [])
+    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+    .map((m) => {
+      const id = String(m.name || '').replace(/^models\//, '');
+      return { id, label: m.displayName ? `${m.displayName} (${id})` : id };
+    })
+    .filter((m) => /^gemini/i.test(m.id) && !/embedding|tts|transcribe|imagen|veo|live/i.test(m.id));
+}
+
+/**
+ * 1. Human-like Voice & Text Conversation
+ */
+export async function callGeminiDirect({
+  apiKey,
+  preferredModel = 'gemini-helium',
+  agentId,
+  message,
+  history = [],
+  activeProject = null,
+  allowFallback = true,
+}) {
+  const contents = [];
+  for (const turn of history.slice(-18)) {
+    const t = String(turn.text || '').trim();
+    if (!t) continue;
+    contents.push({
+      role: turn.role === 'model' ? 'model' : 'user',
+      parts: [{ text: t }],
+    });
+  }
+  contents.push({ role: 'user', parts: [{ text: message }] });
+
+  const { text, model } = await generateGeminiRaw({
+    apiKey,
+    preferredModel,
+    systemInstruction: buildHumanSystemPrompt(agentId, activeProject),
+    contents,
+    jsonMode: true,
+    temperature: 0.9,
+    maxOutputTokens: 4096,
+    allowFallback,
+  });
+
+  const parsed = parseJsonStrict(text);
+  if (parsed && parsed.reply) {
+    const action = ['chat', 'start_task', 'start_project'].includes(parsed.action) ? parsed.action : 'chat';
+    return {
+      reply: String(parsed.reply).trim(),
+      action,
+      task: String(parsed.task || '').trim(),
+      model,
+    };
+  }
+  return {
+    reply: text.replace(/^["']|["']$/g, '').trim(),
+    action: 'chat',
+    task: '',
+    model,
+  };
+}
+
 export async function testGeminiKey(apiKey, preferredModel = 'gemini-helium') {
-  // First try the user's exact selected model without silent fallback so they know if it's available
   try {
     return await callGeminiDirect({
       apiKey,
@@ -224,7 +287,6 @@ export async function testGeminiKey(apiKey, preferredModel = 'gemini-helium') {
       allowFallback: false,
     });
   } catch (err) {
-    // If only the chosen model isn't enabled on their tier, fall back to find one that works and report it!
     const fallback = await callGeminiDirect({
       apiKey,
       preferredModel,
@@ -235,4 +297,289 @@ export async function testGeminiKey(apiKey, preferredModel = 'gemini-helium') {
     });
     return { ...fallback, fallbackReason: err?.message || '' };
   }
+}
+
+/**
+ * 2. Professor Pip — REAL Gemini UX & Product Research
+ */
+export async function runGeminiResearch({ apiKey, preferredModel = 'gemini-helium', prompt }) {
+  const systemInstruction = [
+    "You are Professor Pip, Lead Researcher & QA Analyst at Wai Yan's Office.",
+    OFFICE_LORE,
+    'Produce a thorough, specific, practical UX & product research brief tailored 100% to the Boss’s exact request.',
+    'Never invent an unrelated business (do NOT turn an office website into a cafe or generic SaaS!). Stay strictly faithful to every detail the Boss asked for.',
+    'Return ONLY valid JSON with keys:',
+    '{',
+    '  "title": string (short crisp project title matching the request),',
+    '  "summary": string (2 clear sentences summarizing your research findings and handoff to Mochi),',
+    '  "highlights": string[] (exactly 4 concise, actionable bullet findings specific to this project),',
+    '  "deliverable": string (well-structured markdown research brief with Target Audience, Recommended Sections, Content/Visual Direction, and Handoff Notes for Mochi)',
+    '}',
+  ].join('\n');
+
+  const { text, model } = await generateGeminiRaw({
+    apiKey,
+    preferredModel,
+    systemInstruction,
+    contents: [{ role: 'user', parts: [{ text: `Boss Request: ${prompt}` }] }],
+    jsonMode: true,
+    temperature: 0.7,
+    maxOutputTokens: 4096,
+  });
+
+  const data = parseJsonStrict(text) || {};
+  return {
+    title: String(data.title || prompt.slice(0, 48)).trim(),
+    summary: String(data.summary || `Completed research for "${prompt}". Passing insights to Mochi for UI/UX mockups.`).trim(),
+    highlights: Array.isArray(data.highlights) && data.highlights.length > 0 ? data.highlights.map(String) : [
+      `Scoped full UX research specifically for: ${prompt}`,
+      'Defined target audience, information hierarchy, and key sections.',
+      'Prepared creative & visual direction handoff for Mochi (UI/UX Designer).',
+    ],
+    deliverable: String(data.deliverable || text).trim(),
+    files: ['docs/research-brief.md'],
+    model,
+  };
+}
+
+/**
+ * Optional bonus: tries Gemini image generation model for a real AI concept picture.
+ * Silently returns null if the key/tier doesn't have image gen enabled.
+ */
+async function tryGenerateGeminiConceptImage(apiKey, prompt, title) {
+  const imageModels = ['gemini-2.5-flash-image', 'gemini-nano-banana-3'];
+  for (const imgModel of imageModels) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Create a crisp, bright, high-craft UI/UX website design presentation mockup image for "${title}". Boss request: ${prompt}. Clean editorial Dribbble UI showcase style, legible layout, charming visual details.`,
+                },
+              ],
+            },
+          ],
+          generationConfig: { responseModalities: ['IMAGE'] },
+        }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => ({}));
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p.inlineData?.data);
+      if (imgPart) {
+        const mime = imgPart.inlineData.mimeType || 'image/png';
+        return {
+          title: 'AI Visual Concept Mockup',
+          caption: `Generated with ${imgModel} for ${title}`,
+          url: `data:${mime};base64,${imgPart.inlineData.data}`,
+        };
+      }
+    } catch {
+      // Optional enhancement; fall through gracefully
+    }
+  }
+  return null;
+}
+
+/**
+ * 3. Mochi — REAL Gemini Visual UI/UX Mockup Pictures (Bespoke SVG Artboards + Palette + Optional AI Image)
+ */
+export async function runGeminiDesignMockups({
+  apiKey,
+  preferredModel = 'gemini-helium',
+  prompt,
+  researchBrief = null,
+  feedback = '',
+}) {
+  const systemInstruction = [
+    "You are Mochi, Lead UI/UX Designer at Wai Yan's Office.",
+    OFFICE_LORE,
+    'Design BESPOKE, visually stunning, 100% faithful UI mockup pictures for the Boss’s exact project request.',
+    'CRITICAL RULES:',
+    '- Stay 100% faithful to what the Boss asked for! If they asked for our office landing page with team selfies, actually draw cute stylized vector selfie cards of Wai Yan (curly fringe), Barnaby (duck with sunglasses & boba), Mochi (cat ears & beret), Pip (owl with spectacles & bowtie), and Byte (yellow beanie & glasses) right inside the UI mockup SVG!',
+    '- Generate TWO complete, valid, high-craft standalone SVG artboards:',
+    '  1. "desktopSvg": <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740"> showing a realistic browser window with navbar, tailored hero section, real visual illustrations/cards/selfies matching the request, and clean typography (use system-ui, sans-serif; keep all text safely inside boxes with generous padding).',
+    '  2. "mobileSvg": <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 820" width="640" height="820"> showing a sleek phone frame with the responsive mobile layout matching the same brand & palette.',
+    '- NEVER use external <image href="..."> URLs inside the SVGs (only pure inline SVG shapes, gradients, paths, text, and emojis so they always render crisply!).',
+    '- Return ONLY valid JSON with keys:',
+    '{',
+    '  "title": string,',
+    '  "summary": string (friendly 2-sentence note to Boss presenting the pictures),',
+    '  "highlights": string[] (4 short UX/visual design highlights),',
+    '  "palette": [{"name": string, "hex": "#RRGGBB"}] (5 brand colors),',
+    '  "desktopCaption": string,',
+    '  "mobileCaption": string,',
+    '  "desktopSvg": string (complete <svg ...>...</svg>),',
+    '  "mobileSvg": string (complete <svg ...>...</svg>),',
+    '  "designSpec": string (CSS custom properties + layout & component spec for Byte to code)',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `Boss Request: ${prompt}`,
+    researchBrief ? `\nProfessor Pip's Research Brief:\n${researchBrief.deliverable || researchBrief.summary}` : '',
+    feedback ? `\nBOSS REVISION FEEDBACK (apply this clearly!): ${feedback}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const { text, model } = await generateGeminiRaw({
+    apiKey,
+    preferredModel,
+    systemInstruction,
+    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    jsonMode: true,
+    temperature: 0.85,
+    maxOutputTokens: 12000,
+  });
+
+  const data = parseJsonStrict(text) || {};
+  const title = String(data.title || researchBrief?.title || prompt.slice(0, 48)).trim();
+  const palette = Array.isArray(data.palette) && data.palette.length > 0
+    ? data.palette.slice(0, 6).map((c) => ({ name: String(c.name || 'Color'), hex: String(c.hex || '#2EB89B') }))
+    : [
+        { name: 'Primary', hex: '#2EB89B' },
+        { name: 'Accent', hex: '#FF7E47' },
+        { name: 'Canvas', hex: '#FAF6F0' },
+        { name: 'Surface', hex: '#FFFFFF' },
+        { name: 'Ink', hex: '#231914' },
+      ];
+
+  const images = [];
+
+  // Optional bonus real AI concept image (runs quickly if supported on key)
+  const conceptImg = await tryGenerateGeminiConceptImage(apiKey, `${prompt}${feedback ? `. Revision: ${feedback}` : ''}`, title);
+  if (conceptImg) images.push(conceptImg);
+
+  const cleanDesktop = sanitizeSvg(data.desktopSvg);
+  if (cleanDesktop) {
+    images.push({
+      title: `Desktop UI Mockup — ${title}`,
+      caption: String(data.desktopCaption || `Custom desktop layout crafted by Mochi (${model})`),
+      url: toSvgDataUrl(cleanDesktop),
+    });
+  }
+
+  const cleanMobile = sanitizeSvg(data.mobileSvg);
+  if (cleanMobile) {
+    images.push({
+      title: `Mobile UI Mockup — ${title}`,
+      caption: String(data.mobileCaption || `Responsive mobile layout crafted by Mochi (${model})`),
+      url: toSvgDataUrl(cleanMobile),
+    });
+  }
+
+  return {
+    title,
+    summary: String(
+      data.summary ||
+        `Designed custom visual UI/UX mockups for "${title}"! Inspect the pictures below, then hit Approve to hand off to Byte.`
+    ).trim(),
+    highlights: Array.isArray(data.highlights) && data.highlights.length > 0 ? data.highlights.map(String) : [
+      `Bespoke visual mockups created specifically for "${title}".`,
+      `Custom color palette: ${palette.map((c) => c.hex).join(', ')}.`,
+      'Ready for Boss approval → automatic handoff to Byte (Developer).',
+    ],
+    palette,
+    images,
+    deliverable: String(data.designSpec || JSON.stringify(palette, null, 2)).trim(),
+    files: ['design/desktop-mockup.svg', 'design/mobile-mockup.svg', 'design/design-spec.css'],
+    model,
+  };
+}
+
+/**
+ * 4. Byte — REAL Gemini Full-Stack Interactive Website Builder
+ */
+export async function runGeminiBuildWebsite({
+  apiKey,
+  preferredModel = 'gemini-helium',
+  prompt,
+  researchBrief = null,
+  designData = null,
+  feedback = '',
+}) {
+  const systemInstruction = [
+    "You are Byte, Lead Full-Stack Developer at Wai Yan's Office.",
+    OFFICE_LORE,
+    'Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> and inline <script>) matching 100% of the Boss’s exact request, Professor Pip’s research, and Mochi’s approved design palette & spec.',
+    'CRITICAL RULES:',
+    '- NEVER use placeholder broken image URLs (no external unsplash/placeholder links that fail). Whenever the site needs portraits, team selfies, icons, product cards, or hero art, craft rich, charming, expressive INLINE <svg> illustrations directly inside the HTML! (For example, if asked for team selfies of our office, draw adorable framed polaroid/selfie SVG portraits of Wai Yan with curly fringe, Barnaby the duck in sunglasses holding boba, Mochi with cat ears & beret, Professor Pip the owl in spectacles & bowtie, and Byte in a yellow beanie & glasses!)',
+    '- Include real working client-side interactivity in <script> (interactive filters, modal/drawer/lightbox, hover animations, working contact/booking/like/kudos buttons with instant feedback toasts, etc.).',
+    '- Make it visually polished, modern, responsive on both desktop and mobile, with clean typography and strong contrast.',
+    '- Return ONLY valid JSON with keys:',
+    '{',
+    '  "title": string,',
+    '  "summary": string (friendly 2-sentence launch summary from Byte to Boss),',
+    '  "highlights": string[] (3-4 crisp bullets describing what you actually built & interactive features to try),',
+    '  "html": string (the COMPLETE raw HTML document starting with <!doctype html> and ending with </html>)',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `Boss Request: ${prompt}`,
+    researchBrief ? `\nProfessor Pip's Research:\n${researchBrief.deliverable || researchBrief.summary}` : '',
+    designData
+      ? `\nMochi's Approved UI/UX Design Spec & Palette:\nPalette: ${JSON.stringify(designData.palette || [])}\nSpec:\n${designData.deliverable || designData.summary}`
+      : '',
+    feedback ? `\nBOSS DEV REVISION FEEDBACK (implement all of this!): ${feedback}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const { text, model } = await generateGeminiRaw({
+    apiKey,
+    preferredModel,
+    systemInstruction,
+    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    jsonMode: true,
+    temperature: 0.75,
+    maxOutputTokens: 16384,
+  });
+
+  const data = parseJsonStrict(text);
+  let html = '';
+  let title = designData?.title || researchBrief?.title || prompt.slice(0, 48);
+  let summary = '';
+  let highlights = [];
+
+  if (data && data.html) {
+    html = String(data.html).trim();
+    title = String(data.title || title).trim();
+    summary = String(data.summary || '').trim();
+    highlights = Array.isArray(data.highlights) ? data.highlights.map(String) : [];
+  } else {
+    // Fallback if model returned raw HTML directly
+    const cleaned = text.replace(/^```(?:html)?\s*|\s*```$/gi, '').trim();
+    if (/<html[\s>]/i.test(cleaned)) {
+      html = cleaned;
+    } else {
+      throw new Error('Gemini did not return valid HTML for the website. Try again or switch to Gemini Helium / Gemini 4 Neon.');
+    }
+  }
+
+  return {
+    title,
+    summary:
+      summary ||
+      `Built "${title}" live with ${model} matching Mochi's approved design! Interact with the live preview below or open it in a new tab.`,
+    highlights:
+      highlights.length > 0
+        ? highlights
+        : [
+            `Custom-built from scratch by Byte using ${model} for: "${prompt.slice(0, 70)}".`,
+            "Implemented Mochi's approved visual palette & responsive layout.",
+            'Interactive controls & bespoke inline visuals included — test right inside Boss Mail or pop open in a new tab!',
+          ],
+    previewHtml: html,
+    deliverable: html,
+    files: ['index.html'],
+    model,
+  };
 }

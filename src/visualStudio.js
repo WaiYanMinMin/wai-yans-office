@@ -46,7 +46,7 @@ export function inferProjectBlueprint(prompt, feedback = '') {
 
   const presets = [
     {
-      match: /coffee|cafe|espresso|matcha|tea|boba|bakery|pastry|roast/,
+      match: /\b(coffee|cafe|espresso|matcha|tea|boba|bakery|pastry|roastery?)\b/,
       niche: 'Cafe & Roastery',
       brand: combined.includes('matcha') ? 'Kumo Matcha House' : combined.includes('bakery') ? 'Brioche & Bloom' : 'Roast & Ember Coffee',
       tagline: 'Small-batch pours, warm pastries, and unhurried mornings.',
