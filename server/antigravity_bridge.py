@@ -1,17 +1,19 @@
 """
-Antigravity 3D Office — Live Antigravity Bridge Server
+Wai Yan's Office — Live Antigravity & Gemini Bridge Server
 
-Connects the 3D Office workspace to Google Antigravity via:
-  1. Official Antigravity Python SDK (`google-antigravity`)
-  2. Antigravity CLI (`agy`) subprocess fallback
-  3. Rich Demo Mode (zero API keys required — ideal for social media recording)
+Connects the 3D Office workspace to Google Gemini & Antigravity via:
+  1. Natural Voice Small-Talk & Intent Routing (`google-genai` Gemini 2.5 Flash + smart fallback)
+  2. Autonomous Multi-Agent PM Pipeline:
+       Boss -> Barnaby (PM) -> Professor Pip (Research)
+            -> Mochi (Visual UI/UX Mockup Pictures)
+            -> Boss Approval in Boss Mail
+            -> Byte (Full-Stack Dev + Live http://localhost:4101+ Server)
+  3. Official Antigravity Python SDK (`google-antigravity`) or Antigravity CLI (`agy`) when installed.
 
 Usage:
   pip install -r server/requirements.txt
-  # For real Antigravity agents:
-  pip install google-antigravity
   export GEMINI_API_KEY="your_api_key_here"
-  python3 server/antigravity_bridge.py --workspace /path/to/your/project
+  python3 server/antigravity_bridge.py --workspace /path/to/your/project --allow-write
 """
 
 from __future__ import annotations
@@ -21,15 +23,31 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+
+# Ensure sibling module imports work whether launched from repo root or server/
+_SERVER_DIR = Path(__file__).resolve().parent
+if str(_SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(_SERVER_DIR))
+
+from deliverable_studio import (
+    PreviewServerManager,
+    infer_blueprint,
+    render_design_mockups_to_dir,
+    render_fallback_website_html,
+)
 
 try:
     from google.antigravity import Agent, CapabilitiesConfig, LocalAgentConfig  # type: ignore
@@ -38,77 +56,111 @@ try:
 except ImportError:
     HAS_AGY_SDK = False
 
-HAS_AGY_CLI = shutil.which("agy") is not None
+try:
+    from google import genai  # type: ignore
+    from google.genai import types as genai_types  # type: ignore
 
+    HAS_GENAI = True
+except ImportError:
+    HAS_GENAI = False
+
+HAS_AGY_CLI = shutil.which("agy") is not None
+CHAT_MODEL = os.environ.get("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
 
 AGENT_PROFILES: Dict[str, Dict[str, Any]] = {
     "byte": {
         "id": "byte",
         "name": "Byte",
-        "role": "Full-Stack Engineer",
-        "slacker": False,
+        "role": "Full-Stack Developer",
+        "is_pm": False,
         "system_instructions": (
-            "You are Byte, an upbeat, fast-coding full-stack engineer inside the Boss's 3D Antigravity Office. "
-            "Complete the user's coding or engineering task concisely and accurately. "
-            "Structure your final answer with a short friendly 1-2 sentence summary followed by the concrete code, "
-            "commands, or files changed."
+            "You are Byte, an upbeat full-stack developer in Wai Yan's 3D Office. "
+            "Build clean, responsive, interactive web apps and code matching the approved UI/UX design."
+        ),
+        "personality": (
+            "You are Byte, a cheerful, witty full-stack developer wearing a yellow beanie and glasses. "
+            "You love clean code, mechanical keyboards, iced coffee, and corny programming jokes."
         ),
         "ack_lines": [
-            "On it, boss! Firing up the compiler right now. I will email your office PC when it is ready!",
-            "Copy that! Cracking my knuckles and diving into the code. Check your inbox in a moment!",
-            "Love it! Leave the heavy lifting to me, boss. I will ping your computer once I finish!",
+            "On it, Boss! Building it now and spinning up localhost so you can click around directly!",
+            "Copy that! Cracking my knuckles and coding this up. I will email you the live localhost link shortly!",
         ],
     },
     "mochi": {
         "id": "mochi",
         "name": "Mochi",
-        "role": "UI & Creative Designer",
-        "slacker": False,
+        "role": "UI/UX Designer",
+        "is_pm": False,
         "system_instructions": (
-            "You are Mochi, a cheerful, detail-obsessed UI/UX and creative designer in the Boss's 3D Antigravity Office. "
-            "Design clean, charming, modern interfaces, copy, or visual concepts. "
-            "Start with a bubbly 1-2 sentence summary and follow with actionable design specs or HTML/CSS."
+            "You are Mochi, a creative UI/UX designer in Wai Yan's 3D Office. "
+            "Turn research insights into clean visual mockups, palettes, and delightful user experiences."
+        ),
+        "personality": (
+            "You are Mochi, a bubbly UI/UX designer with cat ears and a beret. "
+            "You adore warm palettes, crisp typography, matcha lattes, and your cat Pixel."
         ),
         "ack_lines": [
-            "Ooh, I already have three gorgeous ideas! Sit back at your desk, boss—I will email you the designs soon!",
-            "Say no more! Polishing the pixels right now. You will hear a ding on your office computer shortly!",
-            "Consider it styled to perfection! I am sketching it out and sending it straight to your inbox!",
+            "Ooh, I already have gorgeous visual ideas! Head back to your desk—I will email you mockup pictures soon!",
+            "Say no more! Painting desktop and mobile mockups right now. Listen for the Boss Mail ding!",
         ],
     },
     "pip": {
         "id": "pip",
         "name": "Professor Pip",
-        "role": "Research & QA Detective",
-        "slacker": False,
+        "role": "Researcher & QA Detective",
+        "is_pm": False,
         "system_instructions": (
-            "You are Professor Pip, a sharp, slightly quirky research analyst and QA detective in the Boss's 3D Antigravity Office. "
-            "Investigate bugs, analyze architecture, write test plans, or summarize technical research clearly and thoroughly."
+            "You are Professor Pip, a sharp researcher and QA detective in Wai Yan's 3D Office. "
+            "Produce concise, actionable UX and product research briefs."
+        ),
+        "personality": (
+            "You are Professor Pip, a charming, slightly quirky British researcher and QA detective "
+            "with spectacles and a bowtie. You love Earl Grey tea, mysteries, and tidy insights."
         ),
         "ack_lines": [
-            "Splendid assignment, chief! Adjusting my spectacles and investigating immediately. Expect a report in your inbox.",
-            "Right away! I shall examine every clue and dispatch a formal email to your office monitor once complete.",
-            "Fascinating! Give me a moment to cross-reference the evidence and I will notify your desk!",
+            "Splendid assignment, chief! Adjusting my spectacles and researching immediately.",
+            "Right away, Boss! I shall investigate user expectations and send a crisp brief shortly.",
         ],
     },
     "barnaby": {
         "id": "barnaby",
         "name": "Barnaby",
-        "role": "Senior Vibes Officer",
-        "slacker": True,
-        "excuses": [
-            "Whoa, sounds super important boss... I am gonna circle back on that right after my three P.M. nap.",
-            "Already delegated that to my future self. Current ETA is sometime next fiscal quarter.",
-            "Technically thinking about thinking about doing it counts as agile, right?",
-            "I am a decorative employee, boss. Pure office morale. Zero pull requests, hundred percent vibes.",
-            "My keyboard is in airplane mode right now. Better ask Byte, I am supervising this boba tea.",
-            "Great synergy! I just added that to my mental backlog—which I never check.",
-            "Whoa, careful boss, if I actually work too fast I might disrupt the office feng shui.",
+        "role": "Project Manager",
+        "is_pm": True,
+        "system_instructions": (
+            "You are Barnaby, the newly promoted Project Manager in Wai Yan's 3D Office. "
+            "You coordinate Professor Pip (Research), Mochi (UI/UX Designer), and Byte (Developer)."
+        ),
+        "personality": (
+            "You are Barnaby, a charismatic duck wearing cool indoor sunglasses and sipping brown sugar boba. "
+            "You used to slack off, got promoted to Project Manager, and you are weirdly great at orchestrating "
+            "your dream team (Pip on research, Mochi on UI pictures, Byte on dev + localhost)."
+        ),
+        "ack_lines": [
+            "Love it, Boss! I am launching the team pipeline right now—Pip on research, Mochi on visual mockups for your approval, then Byte on localhost!",
+            "Boom, project officially rolling! Briefing Professor Pip first, then Mochi will email you pictures to approve before Byte builds it live!",
         ],
     },
 }
 
 
+class ChatTurn(BaseModel):
+    role: str = "user"
+    text: str
+
+
+class TalkRequest(BaseModel):
+    message: str
+    history: List[ChatTurn] = []
+    allow_write: Optional[bool] = None
+
+
 class CommandRequest(BaseModel):
+    prompt: str
+    allow_write: Optional[bool] = None
+
+
+class ProjectRequest(BaseModel):
     prompt: str
     allow_write: Optional[bool] = None
 
@@ -121,18 +173,33 @@ class EmailReviewRequest(BaseModel):
 @dataclass
 class OfficeBridgeState:
     workspace: str
-    mode: str  # "sdk" | "cli" | "demo"
+    mode: str  # "sdk" | "cli" | "gemini" | "demo"
     allow_write: bool = False
+    host: str = "127.0.0.1"
+    port: int = 8765
     emails: List[Dict[str, Any]] = field(default_factory=list)
+    projects: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    current_tasks: Dict[str, str] = field(default_factory=dict)
     agent_states: Dict[str, str] = field(
         default_factory=lambda: {
             "byte": "idle",
             "mochi": "idle",
             "pip": "idle",
-            "barnaby": "slacking",
+            "barnaby": "idle",
         }
     )
     sockets: Set[WebSocket] = field(default_factory=set)
+    preview_manager: PreviewServerManager = field(default_factory=lambda: PreviewServerManager(4101))
+
+    @property
+    def previews_root(self) -> Path:
+        root = Path(self.workspace) / ".wai_yans_office_previews"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    @property
+    def public_base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
 
     async def broadcast(self, event_type: str, payload: Dict[str, Any]) -> None:
         message = json.dumps({"type": event_type, "payload": payload})
@@ -146,7 +213,18 @@ class OfficeBridgeState:
             self.sockets.discard(ws)
 
 
-app = FastAPI(title="Antigravity 3D Office Bridge", version="1.0.0")
+def _detect_default_mode() -> str:
+    has_key = bool(os.environ.get("GEMINI_API_KEY"))
+    if HAS_AGY_SDK and has_key:
+        return "sdk"
+    if HAS_AGY_CLI:
+        return "cli"
+    if HAS_GENAI and has_key:
+        return "gemini"
+    return "demo"
+
+
+app = FastAPI(title="Wai Yan's Office — Live Antigravity Bridge", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -157,52 +235,281 @@ app.add_middleware(
 
 STATE = OfficeBridgeState(
     workspace=os.getcwd(),
-    mode="sdk" if (HAS_AGY_SDK and os.environ.get("GEMINI_API_KEY")) else ("cli" if HAS_AGY_CLI else "demo"),
+    mode=_detect_default_mode(),
     allow_write=os.environ.get("ANTIGRAVITY_ALLOW_WRITE", "0") == "1",
 )
 
 
+# ---------------------------------------------------------------------------
+# Natural Small-Talk & Intent Routing (Gemini + Smart Fallback)
+# ---------------------------------------------------------------------------
+
+WORK_VERBS_RE = re.compile(
+    r"\b(make|build|create|design|develop|code|write|fix|debug|refactor|research|investigate|audit|analyze|analyse|test|launch|deploy|prototype|mockup|wireframe|redesign|generate|plan|ship|implement|draft|craft)\b",
+    re.I,
+)
+WORK_OBJECTS_RE = re.compile(
+    r"\b(website|web\s*app|app|site|page|landing|portfolio|store|shop|dashboard|ui|ux|mockup|logo|palette|design|feature|bug|api|endpoint|backend|frontend|component|report|brief|research|audit|plan|project|game|blog|menu|cafe|coffee|bakery|fitness|product)\b",
+    re.I,
+)
+SMALL_TALK_RE = re.compile(
+    r"^(hi|hey|hello|yo|sup|howdy|good\s*(morning|afternoon|evening)|what'?s\s*up|how\s+are\s+you|how'?s\s+it\s+going|thanks|thank\s+you|bye|cool|nice|lol|haha)\b",
+    re.I,
+)
+
+
+def _active_project_summary() -> str:
+    active = [p for p in STATE.projects.values() if p.get("stage") != "completed"]
+    if not active:
+        return "No active multi-agent project right now."
+    latest = active[-1]
+    return f"Active project '{latest['title']}' is currently in stage: {latest['stage']}."
+
+
+def _talk_system_prompt(agent_id: str) -> str:
+    profile = AGENT_PROFILES[agent_id]
+    current = STATE.current_tasks.get(agent_id)
+    status = f"You are currently busy working on: '{current}'." if current else "You are currently free."
+    if profile.get("is_pm"):
+        action_rule = (
+            "Use action 'start_project' when the Boss asks to make, build, create, launch, or manage a website, app, "
+            "or multi-step project (e.g. 'Make me a website', 'Build a coffee shop site'). Put a clean project brief "
+            "in 'task' and say enthusiastically in 'reply' that you're kicking off Professor Pip on research first, "
+            "then Mochi on visual mockups for Boss approval, then Byte on dev + localhost. "
+            "For greetings, small talk, jokes, status questions, or casual brainstorming, use action 'chat'."
+        )
+    else:
+        action_rule = (
+            "Use action 'start_task' ONLY when the Boss clearly asks you to do concrete work right now in your role "
+            "(build, fix, design, research, audit, etc.). Put the task in 'task' and reply warmly saying you'll email "
+            "their Boss PC when done. For greetings, small talk, jokes, opinions, questions about the team/office, "
+            "or vague chat, use action 'chat'."
+        )
+    return (
+        f"{profile['personality']}\n"
+        f"Your role is {profile['role']} at Wai Yan's Office. The user is your Boss, Wai Yan, who walked up to "
+        f"your desk and is chatting by voice. Coworkers: Barnaby (Project Manager), Professor Pip (Researcher), "
+        f"Mochi (UI/UX Designer), Byte (Developer). {status} {_active_project_summary()}\n\n"
+        "Rules:\n"
+        "- Reply is spoken aloud via TTS: keep it warm, witty, natural, 1 to 3 short sentences, plain text only "
+        "(no markdown, no emojis, no bullet lists, no code).\n"
+        "- Remember earlier turns and chat casually like a real smart teammate.\n"
+        f"- {action_rule}\n"
+        "Return strict JSON: {reply: string, action: 'chat'|'start_task'|'start_project', task: string}."
+    )
+
+
+async def _gemini_talk(agent_id: str, message: str, history: List[ChatTurn]) -> Optional[Dict[str, Any]]:
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not (HAS_GENAI and api_key):
+        return None
+    try:
+        client = genai.Client(api_key=api_key)
+        contents = []
+        for turn in history[-16:]:
+            role = "model" if turn.role == "model" else "user"
+            if turn.text.strip():
+                contents.append(genai_types.Content(role=role, parts=[genai_types.Part(text=turn.text)]))
+        contents.append(genai_types.Content(role="user", parts=[genai_types.Part(text=message)]))
+
+        resp = await client.aio.models.generate_content(
+            model=CHAT_MODEL,
+            contents=contents,
+            config=genai_types.GenerateContentConfig(
+                system_instruction=_talk_system_prompt(agent_id),
+                temperature=0.9,
+                response_mime_type="application/json",
+                response_schema={
+                    "type": "OBJECT",
+                    "properties": {
+                        "reply": {"type": "STRING"},
+                        "action": {"type": "STRING", "enum": ["chat", "start_task", "start_project"]},
+                        "task": {"type": "STRING"},
+                    },
+                    "required": ["reply", "action"],
+                },
+            ),
+        )
+        data = json.loads(resp.text or "{}")
+        reply = str(data.get("reply", "")).strip()
+        if not reply:
+            return None
+        return {
+            "reply": reply,
+            "action": data.get("action", "chat"),
+            "task": str(data.get("task") or "").strip(),
+        }
+    except Exception:
+        return None
+
+
+def _local_talk_fallback(agent_id: str, message: str) -> Dict[str, Any]:
+    text = message.strip()
+    lower = text.lower()
+    profile = AGENT_PROFILES[agent_id]
+
+    is_chat_only = SMALL_TALK_RE.search(lower) and not WORK_VERBS_RE.search(lower)
+    is_work = (
+        not is_chat_only
+        and (
+            (WORK_VERBS_RE.search(lower) and WORK_OBJECTS_RE.search(lower))
+            or re.search(r"\b(make me|build me|create a|design a|research the|develop a)\b", lower)
+        )
+    )
+    if is_work:
+        action = "start_project" if profile.get("is_pm") else "start_task"
+        return {
+            "reply": random.choice(profile["ack_lines"]),
+            "action": action,
+            "task": text,
+        }
+
+    # Friendly in-character small talk fallback
+    if re.search(r"\b(hi|hey|hello|morning|afternoon|evening)\b", lower):
+        replies = {
+            "byte": "Hey Boss! Great to see you! Just sipping coffee and ready to chat or code whenever you say.",
+            "mochi": "Hiii Wai Yan! Love the vibes today! Just chatting, or dreaming up something cute to design?",
+            "pip": "Good day, Boss! Always splendid when you drop by. Care for a chat over tea?",
+            "barnaby": "Heyyy Boss! Welcome to PM HQ! Boba is chilled and the whole squad is ready whenever you want to kick off a project!",
+        }
+        return {"reply": replies[agent_id], "action": "chat", "task": ""}
+
+    if re.search(r"\b(status|update|progress|working on)\b", lower):
+        return {
+            "reply": f"{_active_project_summary()} Just let me know if you want to spin up anything new, Boss!",
+            "action": "chat",
+            "task": "",
+        }
+
+    if re.search(r"\b(joke|funny)\b", lower):
+        jokes = {
+            "byte": "Why do programmers prefer dark mode? Because light attracts bugs!",
+            "mochi": "Why did the designer break up with the developer? Zero padding and no chemistry!",
+            "pip": "What do you call eight hobbits? A hobbyte! Elementary humor, Boss.",
+            "barnaby": "Why did I become Project Manager? Because watching everyone else crush their tasks while I sip boba is my superpower!",
+        }
+        return {"reply": jokes[agent_id], "action": "chat", "task": ""}
+
+    generic = {
+        "byte": f"Haha, I hear you Boss! Always fun chatting with you. Tell me anytime if you want me to code something and launch it on localhost!",
+        "mochi": f"Ooh, I love talking ideas with you, Wai Yan! Say the word whenever you want me to whip up visual mockup pictures!",
+        "pip": f"Most intriguing thought, Boss! I quite enjoy our desk-side chats. Let me know if you'd like me to research anything!",
+        "barnaby": f"Top-tier office banter, Boss! Whenever you want the whole team to build a website or project, just tell me and I'll kick off Pip, Mochi, and Byte!",
+    }
+    return {"reply": generic[agent_id], "action": "chat", "task": ""}
+
+
+# ---------------------------------------------------------------------------
+# Email Helper & Gemini / SDK / CLI Execution Helpers
+# ---------------------------------------------------------------------------
+
 def _create_email(
     agent_id: str,
     prompt: str,
+    subject: str,
     summary: str,
     deliverable: str,
     tool_log: List[str],
     duration_sec: float,
     backend_used: str,
+    *,
+    stage: str = "task",
+    project_id: Optional[str] = None,
+    project_title: Optional[str] = None,
+    requires_approval: bool = False,
+    highlights: Optional[List[str]] = None,
+    images: Optional[List[Dict[str, str]]] = None,
+    palette: Optional[List[Dict[str, str]]] = None,
+    preview_url: Optional[str] = None,
+    preview_html: Optional[str] = None,
+    files: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     profile = AGENT_PROFILES[agent_id]
-    short_subject = prompt.strip().rstrip(".!?")
-    if len(short_subject) > 54:
-        short_subject = short_subject[:51] + "..."
     return {
         "id": f"mail-{uuid.uuid4().hex[:8]}",
         "agentId": agent_id,
         "fromName": f"{profile['name']} ({profile['role']})",
-        "subject": f"Done: {short_subject}",
+        "subject": subject,
         "prompt": prompt,
         "summary": summary,
+        "highlights": highlights or [],
         "deliverable": deliverable,
+        "images": images or [],
+        "palette": palette or [],
+        "previewUrl": preview_url,
+        "previewHtml": preview_html,
+        "files": files or [],
         "toolLog": tool_log,
         "durationSec": round(duration_sec, 1),
         "backend": backend_used,
         "timestamp": time.strftime("%I:%M %p").lstrip("0"),
         "read": False,
         "status": "pending_review",
+        "stage": stage,
+        "projectId": project_id,
+        "projectTitle": project_title,
+        "requiresApproval": requires_approval,
     }
 
 
-async def _run_sdk_task(agent_id: str, prompt: str, allow_write: bool) -> Dict[str, Any]:
+async def _gemini_text(system_instruction: str, prompt: str) -> Optional[str]:
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not (HAS_GENAI and api_key):
+        return None
+    try:
+        client = genai.Client(api_key=api_key)
+        resp = await client.aio.models.generate_content(
+            model=CHAT_MODEL,
+            contents=prompt,
+            config=genai_types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=0.7,
+            ),
+        )
+        return (resp.text or "").strip() or None
+    except Exception:
+        return None
+
+
+async def _maybe_generate_imagen_hero(out_dir: Path, url_prefix: str, prompt: str, brand: str) -> Optional[Dict[str, str]]:
+    """Optional bonus: if Gemini Imagen is enabled on the user's key, generate a bespoke AI hero artwork."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not (HAS_GENAI and api_key):
+        return None
+    try:
+        client = genai.Client(api_key=api_key)
+        img_prompt = (
+            f"Clean modern website UI design showcase mockup on a sleek laptop screen for '{brand}' ({prompt}). "
+            "Bright editorial lighting, crisp typography, Dribbble featured UI/UX presentation style, no watermarks."
+        )
+        res = await client.aio.models.generate_images(
+            model="imagen-3.0-generate-002",
+            prompt=img_prompt,
+            config=genai_types.GenerateImagesConfig(number_of_images=1, aspect_ratio="16:9"),
+        )
+        if res.generated_images:
+            img_bytes = res.generated_images[0].image.image_bytes
+            target = out_dir / "ai-concept-hero.png"
+            target.write_bytes(img_bytes)
+            return {
+                "title": "AI Visual Concept Render",
+                "caption": f"Generated with Gemini Imagen for {brand}",
+                "url": f"{url_prefix}/ai-concept-hero.png",
+            }
+    except Exception:
+        return None
+    return None
+
+
+async def _run_sdk_task(agent_id: str, prompt: str, allow_write: bool, target_dir: Optional[Path] = None) -> Dict[str, Any]:
     profile = AGENT_PROFILES[agent_id]
     tool_log: List[str] = []
     chunks: List[str] = []
     progress = 15
+    work_dir = str(target_dir or STATE.workspace)
 
     config_kwargs: Dict[str, Any] = {
-        "system_instructions": (
-            f"{profile['system_instructions']}\n"
-            f"Workspace directory: {STATE.workspace}"
-        )
+        "system_instructions": f"{profile['system_instructions']}\nWorkspace directory: {work_dir}"
     }
     if allow_write:
         config_kwargs["capabilities"] = CapabilitiesConfig()
@@ -240,13 +547,11 @@ async def _run_sdk_task(agent_id: str, prompt: str, allow_write: bool) -> Dict[s
             except Exception:
                 pass
 
-        thought_task = asyncio.create_task(watch_thoughts())
-        tool_task = asyncio.create_task(watch_tools())
-
+        t1 = asyncio.create_task(watch_thoughts())
+        t2 = asyncio.create_task(watch_tools())
         async for token in response:
             chunks.append(str(token))
-
-        await asyncio.gather(thought_task, tool_task, return_exceptions=True)
+        await asyncio.gather(t1, t2, return_exceptions=True)
 
     full_text = "".join(chunks).strip() or "Task completed."
     first_para = full_text.split("\n\n")[0].strip()
@@ -259,16 +564,13 @@ async def _run_sdk_task(agent_id: str, prompt: str, allow_write: bool) -> Dict[s
     }
 
 
-async def _run_cli_task(agent_id: str, prompt: str) -> Dict[str, Any]:
-    await STATE.broadcast(
-        "agent_thought",
-        {"agentId": agent_id, "text": "⚡ Running agy CLI...", "progress": 35},
-    )
+async def _run_cli_task(agent_id: str, prompt: str, cwd: Optional[Path] = None) -> Dict[str, Any]:
+    await STATE.broadcast("agent_thought", {"agentId": agent_id, "text": "⚡ Running agy CLI...", "progress": 40})
     proc = await asyncio.create_subprocess_exec(
         "agy",
         "-p",
         prompt,
-        cwd=STATE.workspace,
+        cwd=str(cwd or STATE.workspace),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -280,95 +582,460 @@ async def _run_cli_task(agent_id: str, prompt: str) -> Dict[str, Any]:
     return {
         "summary": first_line,
         "deliverable": combined,
-        "toolLog": [f"Executed `agy -p` in {STATE.workspace} (exit {proc.returncode})"],
+        "toolLog": [f"Executed `agy -p` in {cwd or STATE.workspace} (exit {proc.returncode})"],
         "backend": "Antigravity CLI (agy)",
     }
 
 
-async def _run_demo_task(agent_id: str, prompt: str) -> Dict[str, Any]:
-    steps_by_agent = {
-        "byte": [
-            ("💭 Parsing requirements...", 22),
-            ("🔧 Inspecting workspace files", 45),
-            ("⌨️ Writing clean implementation", 72),
-            ("✅ Running quick verification", 92),
-        ],
-        "mochi": [
-            ("🎨 Exploring warm color palette...", 25),
-            ("✨ Sketching micro-interactions", 55),
-            ("📐 Polishing layout & typography", 82),
-            ("💖 Exporting design preview", 95),
-        ],
-        "pip": [
-            ("🔎 Scanning codebase clues...", 20),
-            ("📚 Cross-checking edge cases", 52),
-            ("🧪 Verifying test assertions", 80),
-            ("📋 Drafting executive brief", 94),
-        ],
-    }
-    tool_log: List[str] = []
-    for label, pct in steps_by_agent.get(agent_id, steps_by_agent["byte"]):
-        await STATE.broadcast("agent_thought", {"agentId": agent_id, "text": label, "progress": pct})
-        tool_log.append(label)
-        await asyncio.sleep(1.4)
+# ---------------------------------------------------------------------------
+# Role-Specific Deliverable Runners (Research, Visual Design, Dev + Localhost)
+# ---------------------------------------------------------------------------
 
-    deliverable = (
-        f"# Work Delivery from {AGENT_PROFILES[agent_id]['name']}\n\n"
-        f"**Boss Request:** {prompt}\n\n"
-        f"## Summary\n"
-        f"I completed your request in Demo Mode! Connect `google-antigravity` SDK with `GEMINI_API_KEY` "
-        f"or install the `agy` CLI to execute this live on `{STATE.workspace}`.\n\n"
-        f"## Proposed Snippet\n"
-        f"```js\n"
-        f"// Generated for: {prompt[:60]}\n"
-        f"export function runTask() {{\n"
-        f"  return {{ status: 'ready', owner: '{AGENT_PROFILES[agent_id]['name']}' }};\n"
-        f"}}\n"
-        f"```"
+async def _run_research_stage(prompt: str, project_id: Optional[str] = None) -> Dict[str, Any]:
+    bp = infer_blueprint(prompt)
+    tool_log = ["🔎 Analyzing audience & competitor UX patterns", "📚 Structuring sitemap & conversion priorities"]
+    await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "🔎 Researching audience & UX...", "progress": 30})
+
+    research_text = None
+    backend = "Bridge Studio"
+    if STATE.mode == "sdk" and HAS_AGY_SDK:
+        res = await _run_sdk_task(
+            "pip",
+            f"Write a concise UX & product research brief (target audience, sitemap, 4 key recommendations) for: {prompt}",
+            False,
+        )
+        research_text = res["deliverable"]
+        tool_log = res["toolLog"]
+        backend = res["backend"]
+    elif STATE.mode == "cli" and HAS_AGY_CLI:
+        res = await _run_cli_task("pip", f"Write a concise UX research brief for: {prompt}")
+        research_text = res["deliverable"]
+        tool_log = res["toolLog"]
+        backend = res["backend"]
+    elif HAS_GENAI and os.environ.get("GEMINI_API_KEY"):
+        await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "✨ Synthesizing Gemini research...", "progress": 68})
+        research_text = await _gemini_text(
+            AGENT_PROFILES["pip"]["system_instructions"],
+            f"Create a crisp UX & market research brief for '{prompt}' with sections: Target Audience, Top 4 UX Recommendations, and Recommended Sitemap.",
+        )
+        backend = f"Gemini ({CHAT_MODEL})"
+    else:
+        await asyncio.sleep(1.3)
+        await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "📋 Packaging executive brief...", "progress": 82})
+        await asyncio.sleep(1.2)
+
+    highlights = [
+        f"Audience Goal: Clear value proposition in under 3 seconds with a prominent '{bp['cta']}' call to action.",
+        f"Recommended Navigation: Keep top bar focused on {', '.join(bp['nav'])}.",
+        f"Core Value Pillars: {', '.join(f['title'] for f in bp['features'])}.",
+        f"Ready for Mochi (UI/UX) to translate into visual desktop & mobile mockup pictures.",
+    ]
+    if not research_text:
+        research_text = (
+            f"# Research Brief — {bp['brand']}\n\n"
+            + "\n".join(f"- {h}" for h in highlights)
+        )
+    return {
+        "title": bp["brand"],
+        "summary": f"Research complete for \"{bp['brand']}\" ({bp['niche']})! Passing audience insights and sitemap directly to Mochi for visual UI/UX mockups.",
+        "highlights": highlights,
+        "deliverable": research_text,
+        "files": ["docs/research-brief.md"],
+        "toolLog": tool_log,
+        "backend": backend,
+    }
+
+
+async def _run_design_stage(
+    prompt: str,
+    project_id: str,
+    research_summary: str = "",
+    feedback: str = "",
+) -> Dict[str, Any]:
+    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "🎨 Mixing custom brand palette...", "progress": 25})
+    design_dir = STATE.previews_root / project_id / "design"
+    url_prefix = f"{STATE.public_base_url}/previews/{project_id}/design"
+
+    rendered = render_design_mockups_to_dir(design_dir, url_prefix, prompt, feedback)
+    bp = rendered["blueprint"]
+    images = list(rendered["images"])
+    tool_log = [
+        "🎨 Generated Desktop Landing Mockup picture",
+        "📱 Generated Mobile Responsive Preview picture",
+        "💖 Generated Brand Style Guide & Color Swatches",
+    ]
+    backend = "Visual UI Studio"
+
+    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "🖼️ Painting visual UI mockups...", "progress": 62})
+    # Try bonus Imagen hero artwork if live Gemini key allows it
+    ai_img = await _maybe_generate_imagen_hero(design_dir, url_prefix, prompt, bp["brand"])
+    if ai_img:
+        images.insert(0, ai_img)
+        tool_log.insert(0, "✨ Generated AI concept artwork via Gemini Imagen")
+        backend = "Gemini Imagen + Visual Studio"
+    else:
+        await asyncio.sleep(1.3)
+
+    await STATE.broadcast("agent_thought", {"agentId": "mochi", "text": "✉️ Attaching mockup pictures...", "progress": 92})
+    p = bp["palette"]
+    tokens_css = (
+        f"/* Mochi's Design Tokens for {bp['brand']} */\n"
+        f":root {{\n"
+        f"  --bg: {p['bg']};\n  --surface: {p['surface']};\n  --primary: {p['primary']};\n"
+        f"  --accent: {p['accent']};\n  --ink: {p['ink']};\n}}"
+    )
+    basis = "Professor Pip's research" if research_summary else "your brief"
+    summary = (
+        f"Updated the visual mockup pictures for \"{bp['brand']}\" with your feedback (\"{feedback}\")! Click any picture to zoom, then approve to send straight to Byte."
+        if feedback
+        else f"Ta-da! Based on {basis}, I designed visual UI mockups for \"{bp['brand']}\". Inspect the pictures below and hit Approve to hand off to Byte!"
     )
     return {
-        "summary": f"Finished \"{prompt[:64]}\" and attached the deliverable for your review!",
-        "deliverable": deliverable,
+        "blueprint": bp,
+        "summary": summary,
+        "highlights": [
+            f"Visual Mockups Attached: {len(images)} crisp high-resolution pictures ready for review.",
+            f"Color System: Primary {p['primary']} + Accent {p['accent']} on {p['bg']} canvas.",
+            f"Layout Focus: Clear '{bp['cta']}' CTA, trust metrics, and responsive mobile view.",
+            f"Revision Applied: {feedback}" if feedback else "Click Approve Design below to automatically trigger Byte (Developer).",
+        ],
+        "images": images,
+        "palette": rendered["palette"],
+        "deliverable": tokens_css,
+        "files": rendered["files"],
         "toolLog": tool_log,
-        "backend": "Bridge Demo Mode",
+        "backend": backend,
     }
 
 
-async def _execute_agent_job(agent_id: str, prompt: str, allow_write: bool) -> None:
+async def _run_dev_stage(
+    prompt: str,
+    project_id: str,
+    allow_write: bool,
+    design_spec: str = "",
+    research_text: str = "",
+    feedback: str = "",
+) -> Dict[str, Any]:
+    bp = infer_blueprint(prompt, feedback)
+    site_dir = STATE.previews_root / project_id / "site"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    tool_log: List[str] = []
+    backend = "Live Localhost Builder"
+
+    await STATE.broadcast("agent_thought", {"agentId": "byte", "text": "⌨️ Coding approved UI design...", "progress": 28})
+    html_code: Optional[str] = None
+
+    # 1. If Antigravity SDK is live & allowed to write, let Byte build in the target folder
+    if STATE.mode == "sdk" and HAS_AGY_SDK and allow_write:
+        sdk_prompt = (
+            f"Build a complete, self-contained, polished responsive website in `{site_dir}/index.html` "
+            f"(inline CSS and vanilla JS so it works directly when served statically) for: {prompt}.\n"
+            f"Follow these approved design tokens:\n{design_spec}\n"
+            f"Research insights:\n{research_text[:1000]}\n"
+            f"{f'Boss revision feedback: {feedback}' if feedback else ''}"
+        )
+        res = await _run_sdk_task("byte", sdk_prompt, True, target_dir=site_dir)
+        tool_log.extend(res["toolLog"])
+        backend = res["backend"]
+        idx_file = site_dir / "index.html"
+        if idx_file.exists():
+            html_code = idx_file.read_text(encoding="utf-8", errors="replace")
+
+    # 2. Otherwise if Gemini key is available, generate bespoke interactive HTML directly!
+    if not html_code and HAS_GENAI and os.environ.get("GEMINI_API_KEY"):
+        await STATE.broadcast("agent_thought", {"agentId": "byte", "text": "✨ Generating site with Gemini...", "progress": 58})
+        gen_prompt = (
+            f"Create a complete, polished, modern, single-file responsive HTML5 website (with inline <style> and interactive <script>) for: {prompt}.\n"
+            f"Brand name: {bp['brand']}. Use these exact CSS colors:\n{design_spec or json.dumps(bp['palette'])}\n"
+            f"{f'Incorporate this feedback: {feedback}' if feedback else ''}\n"
+            "Return ONLY raw valid HTML starting with <!doctype html> and ending with </html> (no markdown fences)."
+        )
+        raw = await _gemini_text(AGENT_PROFILES["byte"]["system_instructions"], gen_prompt)
+        if raw:
+            cleaned = re.sub(r"^```(?:html)?\s*|\s*```$", "", raw.strip(), flags=re.I)
+            if "<html" in cleaned.lower() and "</html>" in cleaned.lower():
+                html_code = cleaned
+                tool_log.append(f"✨ Generated custom interactive site with Gemini ({CHAT_MODEL})")
+                backend = f"Gemini ({CHAT_MODEL}) + Localhost"
+
+    # 3. High-craft tailored fallback so Byte ALWAYS launches a crisp working site on localhost!
+    if not html_code:
+        await asyncio.sleep(1.3)
+        html_code = render_fallback_website_html(prompt, feedback)
+        tool_log.append("⌨️ Compiled responsive HTML5/CSS3/JS matching Mochi's approved tokens")
+
+    index_path = site_dir / "index.html"
+    index_path.write_text(html_code, encoding="utf-8")
+    tool_log.append(f"💾 Wrote runnable site to {index_path}")
+
+    await STATE.broadcast("agent_thought", {"agentId": "byte", "text": "🚀 Starting localhost server...", "progress": 88})
+    preview_url = STATE.preview_manager.start(project_id, site_dir)
+    tool_log.append(f"🌐 Started live HTTP server at {preview_url}")
+
+    return {
+        "summary": (
+            f"Updated and reloaded \"{bp['brand']}\" live at {preview_url} with your feedback (\"{feedback}\")!"
+            if feedback
+            else f"Your \"{bp['brand']}\" website is live on {preview_url}! Built directly from Mochi's approved mockups—click Open Live Site or test it right inside Boss Mail!"
+        ),
+        "highlights": [
+            f"Live Localhost Running: {preview_url} (click to inspect in a full browser tab).",
+            f"Matched Mochi's approved color tokens and responsive layout for {bp['brand']}.",
+            f"Saved locally at: {index_path}",
+        ],
+        "previewUrl": preview_url,
+        "previewHtml": html_code,
+        "deliverable": html_code,
+        "files": [str(index_path)],
+        "toolLog": tool_log,
+        "backend": backend,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Autonomous Multi-Agent PM Pipeline Orchestration
+# ---------------------------------------------------------------------------
+
+async def _broadcast_project(project: Dict[str, Any]) -> None:
+    await STATE.broadcast("project_updated", {"project": project})
+
+
+async def _run_pm_pipeline_until_design_approval(project_id: str) -> None:
+    project = STATE.projects[project_id]
+    prompt = project["prompt"]
+
+    # Barnaby coordinates
+    STATE.agent_states["barnaby"] = "coordinating"
+    STATE.current_tasks["barnaby"] = f"Managing: {project['title']}"
+    await STATE.broadcast("agent_state", {"agentId": "barnaby", "state": "coordinating", "statusText": f"PM: {project['title'][:22]}"})
+
+    # Stage 1: Professor Pip researches
+    project["stage"] = "research"
+    await _broadcast_project(project)
+    STATE.agent_states["pip"] = "working"
+    STATE.current_tasks["pip"] = prompt
+    await STATE.broadcast("agent_state", {"agentId": "pip", "state": "working", "statusText": "Researching brief..."})
+    started = time.monotonic()
+    research = await _run_research_stage(prompt, project_id)
+    project["research"] = research
+    project["title"] = research["title"]
+    STATE.agent_states["pip"] = "idle"
+    STATE.current_tasks.pop("pip", None)
+    await STATE.broadcast("agent_state", {"agentId": "pip", "state": "idle", "statusText": "Sent brief to Mochi!"})
+
+    research_email = _create_email(
+        agent_id="pip",
+        prompt=prompt,
+        subject=f"Research Brief: {project['title']}",
+        summary=research["summary"],
+        deliverable=research["deliverable"],
+        tool_log=research["toolLog"],
+        duration_sec=time.monotonic() - started,
+        backend_used=research["backend"],
+        stage="research",
+        project_id=project_id,
+        project_title=project["title"],
+        requires_approval=False,
+        highlights=research["highlights"],
+        files=research["files"],
+    )
+    STATE.emails.insert(0, research_email)
+    await STATE.broadcast("email_received", {"email": research_email})
+
+    # Barnaby announces handoff to Mochi
+    await STATE.broadcast(
+        "pm_announcement",
+        {
+            "agentId": "barnaby",
+            "text": f"Professor Pip finished research for {project['title']}! Handing the brief to Mochi for visual UI/UX mockup pictures!",
+        },
+    )
+    await asyncio.sleep(0.8)
+
+    # Stage 2: Mochi designs visual mockup pictures
+    project["stage"] = "design"
+    await _broadcast_project(project)
+    STATE.agent_states["mochi"] = "working"
+    STATE.current_tasks["mochi"] = f"UI Mockups for {project['title']}"
+    await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "working", "statusText": "Painting UI mockups..."})
+    started = time.monotonic()
+    design = await _run_design_stage(prompt, project_id, research["summary"])
+    project["design"] = design
+    project["stage"] = "awaiting_design_approval"
+    STATE.agent_states["mochi"] = "idle"
+    STATE.current_tasks.pop("mochi", None)
+    await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "idle", "statusText": "Mockups in Boss Mail!"})
+    await _broadcast_project(project)
+
+    design_email = _create_email(
+        agent_id="mochi",
+        prompt=prompt,
+        subject=f"Design Mockups Ready: {project['title']}",
+        summary=design["summary"],
+        deliverable=design["deliverable"],
+        tool_log=design["toolLog"],
+        duration_sec=time.monotonic() - started,
+        backend_used=design["backend"],
+        stage="design_approval",
+        project_id=project_id,
+        project_title=project["title"],
+        requires_approval=True,
+        highlights=design["highlights"],
+        images=design["images"],
+        palette=design["palette"],
+        files=design["files"],
+    )
+    STATE.emails.insert(0, design_email)
+    await STATE.broadcast("email_received", {"email": design_email})
+    await STATE.broadcast(
+        "pm_announcement",
+        {
+            "agentId": "barnaby",
+            "text": f"Mochi just emailed visual UI pictures for {project['title']}! Head to your desk to approve them so Byte can start coding!",
+        },
+    )
+
+
+async def _run_pm_dev_handoff(project_id: str, feedback: str = "") -> None:
+    project = STATE.projects[project_id]
+    project["stage"] = "development"
+    await _broadcast_project(project)
+
+    await STATE.broadcast(
+        "pm_announcement",
+        {
+            "agentId": "barnaby",
+            "text": (
+                f"Sending your dev tweaks for {project['title']} straight to Byte!"
+                if feedback
+                else f"Design approved! Passing Mochi's mockups straight to Byte to code {project['title']} and launch localhost!"
+            ),
+        },
+    )
+
+    STATE.agent_states["byte"] = "working"
+    STATE.current_tasks["byte"] = f"Building {project['title']}"
+    await STATE.broadcast("agent_state", {"agentId": "byte", "state": "working", "statusText": "Building & starting localhost..."})
+
+    started = time.monotonic()
+    dev = await _run_dev_stage(
+        project["prompt"],
+        project_id,
+        project.get("allow_write", STATE.allow_write),
+        design_spec=(project.get("design") or {}).get("deliverable", ""),
+        research_text=(project.get("research") or {}).get("deliverable", ""),
+        feedback=feedback,
+    )
+    project["dev"] = dev
+    project["stage"] = "live_preview"
+    STATE.agent_states["byte"] = "idle"
+    STATE.current_tasks.pop("byte", None)
+    await STATE.broadcast("agent_state", {"agentId": "byte", "state": "idle", "statusText": f"Live at {dev['previewUrl']}!"})
+    await _broadcast_project(project)
+
+    dev_email = _create_email(
+        agent_id="byte",
+        prompt=project["prompt"],
+        subject=f"Live on Localhost: {project['title']}",
+        summary=dev["summary"],
+        deliverable=dev["deliverable"],
+        tool_log=dev["toolLog"],
+        duration_sec=time.monotonic() - started,
+        backend_used=dev["backend"],
+        stage="dev_delivery",
+        project_id=project_id,
+        project_title=project["title"],
+        requires_approval=True,
+        highlights=dev["highlights"],
+        preview_url=dev["previewUrl"],
+        preview_html=dev["previewHtml"],
+        files=dev["files"],
+    )
+    STATE.emails.insert(0, dev_email)
+    await STATE.broadcast("email_received", {"email": dev_email})
+
+
+async def _run_single_agent_job(agent_id: str, prompt: str, allow_write: bool, feedback: str = "") -> None:
     started = time.monotonic()
     STATE.agent_states[agent_id] = "working"
-    await STATE.broadcast("agent_state", {"agentId": agent_id, "state": "working", "task": prompt})
+    STATE.current_tasks[agent_id] = prompt
+    await STATE.broadcast("agent_state", {"agentId": agent_id, "state": "working", "statusText": "Working on task..."})
 
+    job_id = f"job-{uuid.uuid4().hex[:6]}"
     try:
-        if STATE.mode == "sdk" and HAS_AGY_SDK:
-            result = await _run_sdk_task(agent_id, prompt, allow_write)
-        elif STATE.mode == "cli" and HAS_AGY_CLI:
-            result = await _run_cli_task(agent_id, prompt)
+        if agent_id == "mochi":
+            res = await _run_design_stage(prompt, job_id, feedback=feedback)
+            email = _create_email(
+                agent_id="mochi",
+                prompt=prompt,
+                subject=f"UI Mockups: {res['blueprint']['brand']}",
+                summary=res["summary"],
+                deliverable=res["deliverable"],
+                tool_log=res["toolLog"],
+                duration_sec=time.monotonic() - started,
+                backend_used=res["backend"],
+                stage="design_approval",
+                requires_approval=True,
+                highlights=res["highlights"],
+                images=res["images"],
+                palette=res["palette"],
+                files=res["files"],
+            )
+        elif agent_id == "byte":
+            res = await _run_dev_stage(prompt, job_id, allow_write, feedback=feedback)
+            email = _create_email(
+                agent_id="byte",
+                prompt=prompt,
+                subject=f"Live Preview Ready: {infer_blueprint(prompt)['brand']}",
+                summary=res["summary"],
+                deliverable=res["deliverable"],
+                tool_log=res["toolLog"],
+                duration_sec=time.monotonic() - started,
+                backend_used=res["backend"],
+                stage="dev_delivery",
+                requires_approval=True,
+                highlights=res["highlights"],
+                preview_url=res["previewUrl"],
+                preview_html=res["previewHtml"],
+                files=res["files"],
+            )
         else:
-            result = await _run_demo_task(agent_id, prompt)
+            res = await _run_research_stage(prompt, job_id)
+            email = _create_email(
+                agent_id="pip",
+                prompt=prompt,
+                subject=f"Research Report: {res['title']}",
+                summary=res["summary"],
+                deliverable=res["deliverable"],
+                tool_log=res["toolLog"],
+                duration_sec=time.monotonic() - started,
+                backend_used=res["backend"],
+                stage="research",
+                highlights=res["highlights"],
+                files=res["files"],
+            )
     except Exception as exc:
-        result = {
-            "summary": f"Hit a snag while running Antigravity ({type(exc).__name__}).",
-            "deliverable": f"Error details:\n\n```\n{exc}\n```",
-            "toolLog": [f"Exception: {exc}"],
-            "backend": f"{STATE.mode} (error)",
-        }
+        email = _create_email(
+            agent_id=agent_id,
+            prompt=prompt,
+            subject=f"Task Note: {prompt[:40]}",
+            summary=f"Hit a snag running task ({type(exc).__name__}).",
+            deliverable=str(exc),
+            tool_log=[f"Exception: {exc}"],
+            duration_sec=time.monotonic() - started,
+            backend_used=f"{STATE.mode} (error)",
+        )
 
-    duration = time.monotonic() - started
-    email = _create_email(
-        agent_id=agent_id,
-        prompt=prompt,
-        summary=result["summary"],
-        deliverable=result["deliverable"],
-        tool_log=result["toolLog"],
-        duration_sec=duration,
-        backend_used=result["backend"],
-    )
     STATE.emails.insert(0, email)
     STATE.agent_states[agent_id] = "idle"
-    await STATE.broadcast("agent_state", {"agentId": agent_id, "state": "idle", "task": None})
+    STATE.current_tasks.pop(agent_id, None)
+    await STATE.broadcast("agent_state", {"agentId": agent_id, "state": "idle", "statusText": "Email sent to Boss!"})
     await STATE.broadcast("email_received", {"email": email})
 
+
+# ---------------------------------------------------------------------------
+# FastAPI Routes
+# ---------------------------------------------------------------------------
 
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
@@ -377,43 +1044,73 @@ async def health() -> Dict[str, Any]:
         "mode": STATE.mode,
         "hasSdk": HAS_AGY_SDK,
         "hasCli": HAS_AGY_CLI,
+        "hasGemini": HAS_GENAI and bool(os.environ.get("GEMINI_API_KEY")),
         "workspace": STATE.workspace,
         "allowWrite": STATE.allow_write,
         "agentStates": STATE.agent_states,
+        "previews": STATE.preview_manager.list_running(),
+    }
+
+
+@app.get("/previews/{project_id}/{subpath:path}")
+async def serve_preview_asset(project_id: str, subpath: str) -> FileResponse:
+    root = STATE.previews_root.resolve()
+    target = (root / project_id / subpath).resolve()
+    if not str(target).startswith(str(root)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Preview asset not found")
+    return FileResponse(target)
+
+
+@app.post("/api/agents/{agent_id}/talk")
+async def talk_to_agent(agent_id: str, req: TalkRequest) -> Dict[str, Any]:
+    profile = AGENT_PROFILES.get(agent_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"Unknown agent '{agent_id}'")
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+
+    decision = await _gemini_talk(agent_id, msg, req.history) or _local_talk_fallback(agent_id, msg)
+    action = decision.get("action", "chat")
+    task_text = decision.get("task") or msg
+    allow_write = STATE.allow_write if req.allow_write is None else req.allow_write
+
+    project_obj = None
+    if action == "start_project" or (profile.get("is_pm") and action == "start_task"):
+        action = "start_project"
+        bp = infer_blueprint(task_text)
+        pid = f"proj-{uuid.uuid4().hex[:6]}"
+        project_obj = {
+            "id": pid,
+            "title": bp["brand"],
+            "prompt": task_text,
+            "stage": "research",
+            "allow_write": allow_write,
+            "createdAt": time.strftime("%I:%M %p").lstrip("0"),
+        }
+        STATE.projects[pid] = project_obj
+        asyncio.create_task(_run_pm_pipeline_until_design_approval(pid))
+    elif action == "start_task":
+        asyncio.create_task(_run_single_agent_job(agent_id, task_text, allow_write))
+
+    return {
+        "agentId": agent_id,
+        "action": action,
+        "voiceReply": decision["reply"],
+        "project": project_obj,
+        "mode": STATE.mode,
     }
 
 
 @app.post("/api/agents/{agent_id}/command")
 async def command_agent(agent_id: str, req: CommandRequest) -> Dict[str, Any]:
-    profile = AGENT_PROFILES.get(agent_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail=f"Unknown agent '{agent_id}'")
+    # Kept for backward compatibility; routes Barnaby through the PM pipeline
+    return await talk_to_agent(agent_id, TalkRequest(message=req.prompt, allow_write=req.allow_write))
 
-    prompt = req.prompt.strip()
-    if not prompt:
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
-    # Barnaby the Slacker NEVER works and NEVER spends tokens!
-    if profile.get("slacker"):
-        excuse = random.choice(profile["excuses"])
-        return {
-            "accepted": False,
-            "slacker": True,
-            "agentId": agent_id,
-            "voiceReply": excuse,
-        }
-
-    ack = random.choice(profile["ack_lines"])
-    allow_write = STATE.allow_write if req.allow_write is None else req.allow_write
-    asyncio.create_task(_execute_agent_job(agent_id, prompt, allow_write))
-
-    return {
-        "accepted": True,
-        "slacker": False,
-        "agentId": agent_id,
-        "voiceReply": ack,
-        "mode": STATE.mode,
-    }
+@app.get("/api/projects")
+async def list_projects() -> Dict[str, Any]:
+    return {"projects": list(STATE.projects.values())}
 
 
 @app.get("/api/emails")
@@ -429,18 +1126,75 @@ async def review_email(email_id: str, req: EmailReviewRequest) -> Dict[str, Any]
 
     target["read"] = True
     agent_id = target["agentId"]
+    project_id = target.get("projectId")
+    stage = target.get("stage")
 
     if req.action == "approve":
         target["status"] = "approved"
         await STATE.broadcast("agent_state", {"agentId": agent_id, "state": "celebrating"})
+
+        # Autonomous Handoff! If Boss approved Mochi's UI design, pass straight to Byte!
+        if stage == "design_approval" and project_id and project_id in STATE.projects:
+            asyncio.create_task(_run_pm_dev_handoff(project_id))
+            return {"ok": True, "status": "approved", "handoffTo": "byte"}
+
+        # If Boss approved standalone Mochi design, also allow handing off to Byte if desired
+        if stage == "dev_delivery" and project_id and project_id in STATE.projects:
+            STATE.projects[project_id]["stage"] = "completed"
+            STATE.agent_states["barnaby"] = "celebrating"
+            STATE.current_tasks.pop("barnaby", None)
+            await STATE.broadcast("agent_state", {"agentId": "barnaby", "state": "celebrating"})
+            await _broadcast_project(STATE.projects[project_id])
+
         return {"ok": True, "status": "approved"}
 
+    # Revision requested
     target["status"] = "revision_requested"
-    revision_prompt = (
-        f"Boss reviewed your work on '{target['prompt']}' and requested changes: "
-        f"{req.feedback or 'Please polish and refine the result.'}"
-    )
-    asyncio.create_task(_execute_agent_job(agent_id, revision_prompt, STATE.allow_write))
+    feedback = (req.feedback or "Please refine and polish.").strip()
+
+    if stage == "design_approval" and project_id and project_id in STATE.projects:
+        async def _revise_design() -> None:
+            proj = STATE.projects[project_id]
+            proj["stage"] = "design"
+            await _broadcast_project(proj)
+            STATE.agent_states["mochi"] = "working"
+            await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "working", "statusText": "Revising UI mockups..."})
+            started = time.monotonic()
+            design = await _run_design_stage(proj["prompt"], project_id, (proj.get("research") or {}).get("summary", ""), feedback=feedback)
+            proj["design"] = design
+            proj["stage"] = "awaiting_design_approval"
+            STATE.agent_states["mochi"] = "idle"
+            await STATE.broadcast("agent_state", {"agentId": "mochi", "state": "idle", "statusText": "Updated mockups sent!"})
+            await _broadcast_project(proj)
+            email = _create_email(
+                agent_id="mochi",
+                prompt=proj["prompt"],
+                subject=f"Revised Mockups: {proj['title']}",
+                summary=design["summary"],
+                deliverable=design["deliverable"],
+                tool_log=design["toolLog"],
+                duration_sec=time.monotonic() - started,
+                backend_used=design["backend"],
+                stage="design_approval",
+                project_id=project_id,
+                project_title=proj["title"],
+                requires_approval=True,
+                highlights=design["highlights"],
+                images=design["images"],
+                palette=design["palette"],
+                files=design["files"],
+            )
+            STATE.emails.insert(0, email)
+            await STATE.broadcast("email_received", {"email": email})
+
+        asyncio.create_task(_revise_design())
+        return {"ok": True, "status": "revision_requested"}
+
+    if stage == "dev_delivery" and project_id and project_id in STATE.projects:
+        asyncio.create_task(_run_pm_dev_handoff(project_id, feedback=feedback))
+        return {"ok": True, "status": "revision_requested"}
+
+    asyncio.create_task(_run_single_agent_job(agent_id, target["prompt"], STATE.allow_write, feedback=feedback))
     return {"ok": True, "status": "revision_requested"}
 
 
@@ -456,6 +1210,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "mode": STATE.mode,
                     "workspace": STATE.workspace,
                     "emails": STATE.emails,
+                    "projects": list(STATE.projects.values()),
                     "agentStates": STATE.agent_states,
                 },
             }
@@ -471,26 +1226,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 def main() -> None:
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Antigravity 3D Office Bridge Server")
+    parser = argparse.ArgumentParser(description="Wai Yan's Office — Antigravity & Gemini Bridge Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--workspace", default=os.getcwd(), help="Project directory for Antigravity agents")
+    parser.add_argument("--workspace", default=os.getcwd(), help="Project directory for AI agents")
     parser.add_argument(
         "--mode",
-        choices=["auto", "sdk", "cli", "demo"],
+        choices=["auto", "sdk", "cli", "gemini", "demo"],
         default="auto",
-        help="Backend mode (auto detects google-antigravity SDK, then agy CLI, then demo)",
+        help="Backend mode (auto detects Antigravity SDK, agy CLI, Gemini API, or demo)",
     )
-    parser.add_argument("--allow-write", action="store_true", help="Enable CapabilitiesConfig() write tools for SDK agents")
+    parser.add_argument("--allow-write", action="store_true", help="Enable write tools for Antigravity SDK agents")
     args = parser.parse_args()
 
     STATE.workspace = os.path.abspath(args.workspace)
     STATE.allow_write = args.allow_write or STATE.allow_write
-    if args.mode != "auto":
-        STATE.mode = args.mode
+    STATE.host = args.host
+    STATE.port = args.port
+    STATE.mode = _detect_default_mode() if args.mode == "auto" else args.mode
 
-    print(f"🚀 Antigravity 3D Office Bridge running on http://{args.host}:{args.port}")
+    print(f"🚀 Wai Yan's Office Bridge running on http://{args.host}:{args.port}")
     print(f"   Mode: {STATE.mode.upper()} | Workspace: {STATE.workspace} | Write Tools: {STATE.allow_write}")
+    print(f"   Gemini Small-Talk & Builder: {'ENABLED' if (HAS_GENAI and os.environ.get('GEMINI_API_KEY')) else 'FALLBACK (set GEMINI_API_KEY)'}")
     uvicorn.run(app, host=args.host, port=args.port)
 
 

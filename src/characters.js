@@ -238,39 +238,38 @@ export function createMonitorScreen(mode = 'idle', accent = '#2EB89B') {
       return;
     }
 
-    if (currentMode === 'slacking') {
-      // Barnaby's retro arcade screensaver / cat video
-      ctx.fillStyle = '#1B1931';
+    if (currentMode === 'pm' || currentMode === 'coordinating') {
+      // Barnaby's Project Manager live Kanban & pipeline screen!
+      ctx.fillStyle = '#181E2C';
       ctx.fillRect(0, 0, 256, 160);
-
-      ballX += vx;
-      ballY += vy;
-      if (ballX < 28 || ballX > 228) vx *= -1;
-      if (ballY < 26 || ballY > 134) vy *= -1;
-
-      // Retro grid
-      ctx.strokeStyle = 'rgba(255, 126, 71, 0.25)';
-      ctx.lineWidth = 1;
-      for (let x = 0; x < 256; x += 24) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, 160);
-        ctx.stroke();
-      }
-
-      // Bouncing DVD-style "VIBES" logo
       ctx.fillStyle = '#FF7E47';
-      ctx.fillRect(ballX - 28, ballY - 16, 56, 32);
+      ctx.fillRect(0, 0, 256, 22);
       ctx.fillStyle = '#FFFDF8';
-      ctx.font = 'bold 13px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('NO WORK', ballX, ballY + 5);
-      ctx.textAlign = 'left';
+      ctx.font = 'bold 11px system-ui';
+      ctx.fillText('📋 PM PIPELINE — SPRINT BOARD', 10, 15);
 
-      // Bottom snack bar
-      ctx.fillStyle = '#FFD166';
-      ctx.font = 'bold 11px monospace';
-      ctx.fillText('▶ LO-FI BEATS TO SLACK TO', 16, 148);
+      const cols = [
+        { x: 10, label: 'RESEARCH', color: '#D99B26' },
+        { x: 92, label: 'UI/UX', color: '#F26B7A' },
+        { x: 174, label: 'DEV', color: '#2EB89B' },
+      ];
+      cols.forEach((c, idx) => {
+        ctx.fillStyle = '#242D42';
+        ctx.fillRect(c.x, 30, 72, 114);
+        ctx.fillStyle = c.color;
+        ctx.fillRect(c.x, 30, 72, 14);
+        ctx.fillStyle = '#FFFDF8';
+        ctx.font = 'bold 8px system-ui';
+        ctx.fillText(c.label, c.x + 6, 40);
+
+        const pulse = currentMode === 'coordinating' ? Math.sin(t * 5 + idx * 1.4) * 3 : 0;
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(c.x + 6, 52 + pulse, 60, 22);
+        ctx.fillRect(c.x + 6, 80, 60, 22);
+        ctx.fillStyle = c.color;
+        ctx.fillRect(c.x + 10, 58 + pulse, 34, 4);
+        ctx.fillRect(c.x + 10, 86, 44, 4);
+      });
       texture.needsUpdate = true;
       return;
     }
@@ -642,7 +641,7 @@ export function createCuteCharacter(config) {
   let speech = null;
   if (!config.isBoss) {
     badge = createBubbleSprite('', config.color || '#2EB89B', 520, 184);
-    badge.updateBadge(config.name, config.slacker ? 'Doing Literally Nothing' : 'Ready for orders', config.color);
+    badge.updateBadge(config.name, config.isPM ? 'Project Manager • Ready' : 'Ready to chat or work', config.color);
     badge.sprite.position.set(0, 2.15, 0);
     badge.sprite.scale.set(1.88, 0.66, 1);
     root.add(badge.sprite);
@@ -672,7 +671,7 @@ export function createCuteCharacter(config) {
     zzzSprite,
     badge,
     speech,
-    state: config.slacker ? 'slacking' : 'idle',
+    state: 'idle',
     setSpeaking(isSpeaking) {
       talkingUntil = isSpeaking ? performance.now() + 9000 : 0;
     },
@@ -732,49 +731,45 @@ export function createCuteCharacter(config) {
         return;
       }
 
-      // Slacker Barnaby's iconic animations!
-      if (config.slacker) {
+      // Barnaby (Project Manager) — charismatic duck PM who sips boba while orchestrating the squad!
+      if (config.isPM) {
         bodyPivot.position.y = -0.15;
-        leftFoot.position.set(-0.18, 0.32, 0.36);
-        rightFoot.position.set(0.18, 0.32, 0.36);
+        leftFoot.position.set(-0.17, 0.28, 0.32);
+        rightFoot.position.set(0.17, 0.28, 0.32);
+        if (zzzSprite) zzzSprite.visible = false;
 
-        if (isTalking || facingTarget) {
-          // Lazily shrugs when confronted by the Boss
-          bodyPivot.rotation.x = -0.16;
-          leftArmPivot.rotation.x = -0.5;
-          leftArmPivot.rotation.z = 0.45 + Math.sin(t * 6) * 0.15;
-          rightArmPivot.rotation.x = -0.55;
-          rightArmPivot.rotation.z = -0.35;
-          if (zzzSprite) zzzSprite.visible = false;
+        if (activeState === 'celebrating') {
+          bodyPivot.position.y = -0.06 + Math.abs(Math.sin(t * 11)) * 0.26;
+          leftArmPivot.rotation.x = -2.3 + Math.sin(t * 13) * 0.3;
+          rightArmPivot.rotation.x = -2.1 - Math.sin(t * 13) * 0.25;
+          headGroup.rotation.x = -0.1;
+        } else if (isTalking || facingTarget) {
+          bodyPivot.rotation.x = -0.06;
+          leftArmPivot.rotation.x = -0.7 + Math.sin(t * 7) * 0.22;
+          leftArmPivot.rotation.z = 0.25;
+          rightArmPivot.rotation.x = -0.9 + Math.cos(t * 5) * 0.14;
+          rightArmPivot.rotation.z = -0.15;
+          headGroup.rotation.x = -0.06;
+          headGroup.rotation.y = Math.sin(t * 2.5) * 0.08;
+        } else if (activeState === 'working' || activeState === 'coordinating') {
+          // Actively managing sprint board & directing team!
+          bodyPivot.rotation.x = 0.08;
+          leftArmPivot.rotation.x = -1.1 + Math.sin(t * 16) * 0.2;
+          leftArmPivot.rotation.z = 0.1;
+          rightArmPivot.rotation.x = -0.95 + Math.cos(t * 10) * 0.16;
+          rightArmPivot.rotation.z = -0.1;
+          headGroup.rotation.x = 0.05;
+          headGroup.rotation.y = Math.sin(t * 2.6) * 0.26;
         } else {
-          // Cycle between: 0-5s chair spinning & bobbing, 5-9s sipping boba, 9-14s napping Zzz
-          const cycle = t % 14;
-          if (cycle < 5) {
-            bodyPivot.rotation.x = -0.24;
-            headGroup.rotation.x = Math.sin(t * 5.2) * 0.14;
-            leftArmPivot.rotation.x = -0.3;
-            leftArmPivot.rotation.z = 0.25;
-            rightArmPivot.rotation.x = -0.85;
-            rightArmPivot.rotation.z = -0.1;
-            if (zzzSprite) zzzSprite.visible = false;
-          } else if (cycle < 9) {
-            // Sipping boba lazily!
-            bodyPivot.rotation.x = -0.2;
-            const sip = Math.sin((cycle - 5) * 1.5);
-            rightArmPivot.rotation.x = -1.25 - Math.max(0, sip) * 0.45;
-            headGroup.rotation.x = -0.05;
-            if (zzzSprite) zzzSprite.visible = false;
-          } else {
-            // Micro-nap with floating Zzz!
-            bodyPivot.rotation.x = -0.28;
-            headGroup.rotation.x = 0.34 + Math.sin(t * 1.8) * 0.06;
-            leftArmPivot.rotation.x = -0.2;
-            rightArmPivot.rotation.x = -0.45;
-            if (zzzSprite) {
-              zzzSprite.visible = true;
-              zzzSprite.position.y = 2.02 + Math.sin(t * 2.5) * 0.12;
-            }
-          }
+          // Relaxed PM checking roadmap & occasional celebratory boba sip
+          bodyPivot.rotation.x = -0.04;
+          const sipPhase = t % 9;
+          leftArmPivot.rotation.x = -0.78 + Math.sin(t * 2) * 0.06;
+          leftArmPivot.rotation.z = 0.08;
+          rightArmPivot.rotation.x = sipPhase > 6.5 ? -1.35 - Math.sin((sipPhase - 6.5) * 1.6) * 0.35 : -0.82;
+          rightArmPivot.rotation.z = -0.1;
+          headGroup.rotation.x = Math.sin(t * 1.5) * 0.05;
+          headGroup.rotation.y = Math.sin(t * 1.1) * 0.22;
         }
         return;
       }

@@ -70,10 +70,10 @@ function createWhiteboardTexture() {
 
   // Cute progress bars
   const rows = [
-    { label: 'Byte (Code)', pct: 0.88, color: '#2EB89B' },
-    { label: 'Mochi (UI)', pct: 0.82, color: '#F26B7A' },
-    { label: 'Pip (QA)', pct: 0.91, color: '#D99B26' },
-    { label: 'Barnaby (???)', pct: 0.03, color: '#FF7E47' },
+    { label: 'Byte (Dev)', pct: 0.88, color: '#2EB89B' },
+    { label: 'Mochi (UI/UX)', pct: 0.86, color: '#F26B7A' },
+    { label: 'Pip (Research)', pct: 0.91, color: '#D99B26' },
+    { label: 'Barnaby (PM)', pct: 0.95, color: '#FF7E47' },
   ];
   rows.forEach((r, idx) => {
     const y = 92 + idx * 42;
@@ -84,11 +84,6 @@ function createWhiteboardTexture() {
     ctx.fillRect(190, y - 16, 260, 20);
     ctx.fillStyle = r.color;
     ctx.fillRect(190, y - 16, 260 * r.pct, 20);
-    if (r.pct < 0.1) {
-      ctx.fillStyle = '#D9534F';
-      ctx.font = 'bold 14px system-ui';
-      ctx.fillText('0% (NAPPING)', 212, y - 1);
-    }
   });
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -550,7 +545,7 @@ export class OfficeScene {
       });
 
       // Monitor with animated canvas texture
-      const screen = createMonitorScreen(agentCfg.slacker ? 'slacking' : 'idle', agentCfg.color);
+      const screen = createMonitorScreen(agentCfg.isPM ? 'pm' : 'idle', agentCfg.color);
       const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), metalMat);
       monStand.position.set(0, 1.0, -0.18);
       const monBody = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.6, 0.07), metalMat);
@@ -578,47 +573,43 @@ export class OfficeScene {
       station.add(kb);
 
       // Desk props per agent!
-      if (agentCfg.slacker) {
-        // Barnaby's hilarious Slacker Corner props: Pizza box, extra boba cups, "VIBING" sign, beanbag!
-        const pizzaBox = new THREE.Mesh(
-          new THREE.BoxGeometry(0.52, 0.07, 0.52),
-          new THREE.MeshStandardMaterial({ color: 0xffe0b2, roughness: 0.75 })
+      if (agentCfg.isPM) {
+        // Barnaby's Project Manager HQ props: Sprint Clipboard, Boba cup, "PM HQ" desk sign, lounge beanbag!
+        const clipboard = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.04, 0.54),
+          new THREE.MeshStandardMaterial({ color: 0xd98a4a, roughness: 0.65 })
         );
-        pizzaBox.position.set(-0.72, 0.93, 0.15);
-        pizzaBox.rotation.y = 0.25;
-        const pizzaCircle = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.18, 0.18, 0.02, 12),
-          new THREE.MeshStandardMaterial({ color: 0xf4a236, roughness: 0.6 })
+        clipboard.position.set(-0.72, 0.92, 0.14);
+        clipboard.rotation.y = 0.2;
+        const paper = new THREE.Mesh(
+          new THREE.BoxGeometry(0.34, 0.045, 0.44),
+          new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.5 })
         );
-        pizzaCircle.position.set(-0.72, 0.97, 0.15);
-        station.add(pizzaBox, pizzaCircle);
+        paper.position.set(-0.72, 0.93, 0.14);
+        paper.rotation.y = 0.2;
+        station.add(clipboard, paper);
 
-        // Two extra boba cups on desk
-        [
-          [0.72, 0.16],
-          [0.86, -0.04],
-        ].forEach(([bx, bz]) => {
-          const cup = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.075, 0.06, 0.2, 10),
-            new THREE.MeshStandardMaterial({ color: 0xf3d5b5, roughness: 0.4 })
-          );
-          cup.position.set(bx, 0.99, bz);
-          station.add(cup);
-        });
+        // Signature PM Boba tea cup
+        const cup = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.075, 0.06, 0.2, 10),
+          new THREE.MeshStandardMaterial({ color: 0xf3d5b5, roughness: 0.4 })
+        );
+        cup.position.set(0.74, 0.99, 0.14);
+        station.add(cup);
 
-        // "VIBING — DO NOT ASSIGN" desk sign
-        const vibeSign = new THREE.Mesh(
-          new THREE.BoxGeometry(0.65, 0.3, 0.06),
+        // "PM HQ — TEAM LEAD" desk sign
+        const pmSign = new THREE.Mesh(
+          new THREE.BoxGeometry(0.68, 0.3, 0.06),
           new THREE.MeshStandardMaterial({
-            map: createSignTexture('VIBING', 'NO WORK PLS', '#FFE8D6', '#C94C24'),
+            map: createSignTexture('PM HQ', 'PROJECT LEAD', '#FFE8D6', '#C94C24'),
             roughness: 0.5,
           })
         );
-        vibeSign.position.set(0.68, 1.04, -0.32);
-        vibeSign.rotation.y = -0.3;
-        station.add(vibeSign);
+        pmSign.position.set(0.68, 1.04, -0.32);
+        pmSign.rotation.y = -0.3;
+        station.add(pmSign);
 
-        // Cozy yellow beanbag next to Barnaby
+        // Cozy yellow beanbag next to Barnaby's PM corner
         const beanbag = new THREE.Mesh(
           new THREE.SphereGeometry(0.55, 14, 12),
           new THREE.MeshStandardMaterial({ color: 0xffcf56, roughness: 0.85 })
@@ -653,7 +644,7 @@ export class OfficeScene {
       swivelPivot.rotation.y = agentCfg.chairRotation;
 
       const chairMat = new THREE.MeshStandardMaterial({
-        color: agentCfg.slacker ? 0xff7e47 : 0x4b5563,
+        color: agentCfg.isPM ? 0xff7e47 : 0x4b5563,
         roughness: 0.55,
       });
       const cSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 0.6), chairMat);
@@ -698,7 +689,7 @@ export class OfficeScene {
         character,
         screen,
         baseChairRot: agentCfg.chairRotation,
-        state: agentCfg.slacker ? 'slacking' : 'idle',
+        state: 'idle',
         speechClearAt: 0,
         celebrateUntil: 0,
         progress: 0,
@@ -1160,14 +1151,9 @@ export class OfficeScene {
         const dx = bx - ent.config.deskPos.x;
         const dz = bz - (ent.config.deskPos.z + 0.92);
         desiredChairYaw = Math.atan2(dx, dz);
-      } else if (ent.config.slacker) {
-        // Barnaby lazily spins 360° in his swivel chair during the first 5s of his 14s vibe cycle!
-        const cycle = this.elapsed % 14;
-        if (cycle < 5) {
-          desiredChairYaw = ent.baseChairRot + this.elapsed * 1.45;
-        } else {
-          desiredChairYaw = ent.baseChairRot + Math.sin(this.elapsed * 0.7) * 0.35;
-        }
+      } else if (ent.config.isPM && ent.state === 'coordinating') {
+        // Barnaby glances smoothly between Pip, Mochi, and Byte while orchestrating!
+        desiredChairYaw = ent.baseChairRot + Math.sin(this.elapsed * 1.1) * 0.45;
       }
 
       ent.swivelPivot.rotation.y = this._lerpAngle(ent.swivelPivot.rotation.y, desiredChairYaw, dt * 6);
@@ -1179,7 +1165,12 @@ export class OfficeScene {
 
       // Update animated desk monitors (~15 fps is super crisp & cheap)
       if (Math.floor((this.elapsed - dt) * 15) !== Math.floor(this.elapsed * 15)) {
-        ent.screen.render(this.elapsed, ent.config.slacker ? 'slacking' : ent.state);
+        const screenMode = ent.config.isPM
+          ? ent.state === 'working' || ent.state === 'coordinating'
+            ? 'coordinating'
+            : 'pm'
+          : ent.state;
+        ent.screen.render(this.elapsed, screenMode);
       }
     }
 

@@ -1,5 +1,7 @@
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 pydantic>=2.9.0
-# Optional: install Google Antigravity Python SDK for live real-agent execution:
+# Enables smart Gemini small talk, custom website generation & visual helpers:
+google-genai>=1.0.0
+# Optional: install Google Antigravity Python SDK for live workspace coding agents:
 # google-antigravity

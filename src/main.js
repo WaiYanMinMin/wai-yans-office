@@ -61,6 +61,10 @@ const btnExitCinema = document.getElementById('btn-exit-cinema');
 const rosterList = document.getElementById('roster-list');
 const btnWalkBoss = document.getElementById('btn-walk-boss');
 
+const projectTracker = document.getElementById('project-tracker');
+const trackerTitle = document.getElementById('tracker-title');
+const trackerSteps = document.getElementById('tracker-steps');
+
 const subtitleBar = document.getElementById('subtitle-bar');
 const subtitleSpeaker = document.getElementById('subtitle-speaker');
 const subtitleText = document.getElementById('subtitle-text');
@@ -75,6 +79,7 @@ const dockDot = document.getElementById('dock-dot');
 const dockName = document.getElementById('dock-name');
 const dockRole = document.getElementById('dock-role');
 const dockStatus = document.getElementById('dock-status');
+const dockChatLog = document.getElementById('dock-chat-log');
 const quickPromptsEl = document.getElementById('quick-prompts');
 const commandForm = document.getElementById('command-form');
 const commandInput = document.getElementById('command-input');
@@ -92,6 +97,11 @@ const inboxDialog = document.getElementById('inbox-dialog');
 const inboxCountPill = document.getElementById('inbox-count-pill');
 const inboxList = document.getElementById('inbox-list');
 const inboxDetail = document.getElementById('inbox-detail');
+
+const imageLightbox = document.getElementById('image-lightbox');
+const lightboxTitle = document.getElementById('lightbox-title');
+const lightboxImg = document.getElementById('lightbox-img');
+const lightboxCaption = document.getElementById('lightbox-caption');
 
 const settingsDialog = document.getElementById('settings-dialog');
 const settingsStatusBanner = document.getElementById('settings-status-banner');
@@ -111,8 +121,18 @@ let audioEnabled = true;
 let subtitleTimer = null;
 let toastTimer = null;
 let pendingToastEmail = null;
+let latestToastEmailId = null;
+let previewViewportMode = 'desktop'; // 'desktop' | 'mobile'
 
-function showSubtitle(speaker, text, accentColor = '#FFD166', durationMs = 5200) {
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showSubtitle(speaker, text, accentColor = '#FFD166', durationMs = 5400) {
   clearTimeout(subtitleTimer);
   subtitleSpeaker.textContent = speaker;
   subtitleSpeaker.style.background = accentColor;
@@ -125,26 +145,32 @@ function showSubtitle(speaker, text, accentColor = '#FFD166', durationMs = 5200)
 }
 
 function showEmailToast(email) {
-  // Modern Web Guidance: suppress toasts while a modal dialog is open; show when dismissed
   if (document.querySelector('dialog[open]')) {
     pendingToastEmail = email;
     return;
   }
-  toastTitle.textContent = `New Email from ${email.fromName.split(' (')[0]}`;
-  toastSub.textContent = `"${email.subject}" — Walk back to your office desk to review!`;
+  latestToastEmailId = email.id;
+  const sender = email.fromName.split(' (')[0];
+  toastTitle.textContent =
+    email.stage === 'design_approval'
+      ? `🎨 Design Pictures from ${sender}`
+      : email.stage === 'dev_delivery'
+        ? `🚀 Live Website Ready from ${sender}`
+        : `✉️ New Email from ${sender}`;
+  toastSub.textContent = `"${email.subject}" — Open Boss Mail to review!`;
   try {
     emailToast.showPopover();
   } catch {
     emailToast.classList.add(':popover-open');
   }
-  announce(`${toastTitle.textContent}. ${toastSub.textContent}. Actions available.`);
+  announce(`${toastTitle.textContent}. ${toastSub.textContent}.`);
 
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     if (!emailToast.contains(document.activeElement)) {
       hideEmailToast();
     }
-  }, 6500);
+  }, 7500);
 }
 
 function hideEmailToast() {
@@ -154,6 +180,35 @@ function hideEmailToast() {
   } catch {
     emailToast.classList.remove(':popover-open');
   }
+}
+
+function renderProjectTracker(project) {
+  if (!project) {
+    projectTracker.hidden = true;
+    return;
+  }
+  projectTracker.hidden = false;
+  trackerTitle.textContent = project.title || 'Active Project';
+
+  const order = ['research', 'design', 'awaiting_design_approval', 'development', 'live_preview', 'completed'];
+  const currentIdx = Math.max(0, order.indexOf(project.stage));
+
+  const stages = [
+    { label: '1. Research (Pip)', doneAt: 1, activeAt: 0 },
+    { label: '2. UI Pictures (Mochi)', doneAt: 2, activeAt: 1 },
+    { label: '3. Boss Approval', doneAt: 3, activeAt: 2 },
+    { label: '4. Dev & Localhost (Byte)', doneAt: 5, activeAt: 3 },
+  ];
+
+  trackerSteps.innerHTML = stages
+    .map((s) => {
+      const isDone = currentIdx >= s.doneAt;
+      const isActive = !isDone && (currentIdx === s.activeAt || (s.activeAt === 3 && currentIdx === 4));
+      const icon = isDone ? '✓' : isActive ? '●' : '○';
+      const cls = isDone ? 'is-done' : isActive ? 'is-active' : '';
+      return `<div class="tracker-step ${cls}"><span>${icon}</span><span>${escapeHtml(s.label)}</span></div>`;
+    })
+    .join('');
 }
 
 // Initialize 3D Scene
@@ -173,7 +228,7 @@ const office = new OfficeScene(viewport, {
       proximityBtnLabel.textContent = office.isBossSitting ? 'Open Mail' : 'Sit & Check Mail';
     } else {
       proximityText.textContent = `Standing by ${target.name}`;
-      proximityBtnLabel.textContent = `Talk to ${target.name}`;
+      proximityBtnLabel.textContent = `Chat with ${target.name}`;
     }
     proximityPill.hidden = false;
   },
@@ -188,7 +243,7 @@ const office = new OfficeScene(viewport, {
   },
   onBossSitChange(sitting) {
     if (sitting) {
-      showSubtitle('Boss', 'Sitting at my executive desk—checking Antigravity Mail...', '#93C5FD', 3200);
+      showSubtitle('Boss', 'Sitting at my executive desk—checking Boss Mail...', '#93C5FD', 3200);
     }
   },
   onCameraModeChange(mode) {
@@ -198,7 +253,7 @@ const office = new OfficeScene(viewport, {
   },
 });
 
-// Initialize Antigravity Bridge Client
+// Initialize Antigravity & PM Pipeline Client
 const agyClient = new AntigravityClient({
   onConnectionChange({ connected, mode, detail, bridgeUrl, forceDemo }) {
     inputBridgeUrl.value = bridgeUrl;
@@ -207,17 +262,24 @@ const agyClient = new AntigravityClient({
     if (connected) {
       btnConnection.classList.remove('status-demo');
       btnConnection.classList.add('status-live');
-      const label = mode === 'sdk' ? 'Antigravity Live SDK' : mode === 'cli' ? 'Antigravity CLI' : 'Bridge Connected';
+      const label =
+        mode === 'sdk'
+          ? 'Antigravity SDK'
+          : mode === 'cli'
+            ? 'Antigravity CLI'
+            : mode === 'gemini'
+              ? 'Live Gemini + Localhost'
+              : 'Live Bridge';
       connectionLabel.textContent = label;
       settingsStatusBanner.classList.add('is-live');
       settingsModeTitle.textContent = `Connected: ${label}`;
-      settingsModeDesc.textContent = `Live workspace: ${detail || 'Active repo'}. Voice orders run real Antigravity agents!`;
+      settingsModeDesc.textContent = `Workspace: ${detail || 'Active folder'}. Agents chat via Gemini and Byte launches real http://localhost:4101+ sites!`;
     } else {
       btnConnection.classList.add('status-demo');
       btnConnection.classList.remove('status-live');
-      connectionLabel.textContent = 'Social Demo Mode';
+      connectionLabel.textContent = 'Studio Mode';
       settingsStatusBanner.classList.remove('is-live');
-      settingsModeTitle.textContent = 'Built-in Social Demo Mode';
+      settingsModeTitle.textContent = 'Built-in Studio Mode';
       settingsModeDesc.textContent = detail;
     }
   },
@@ -228,13 +290,36 @@ const agyClient = new AntigravityClient({
       dockStatus.textContent = statusText;
     }
   },
+  onProjectUpdated(project) {
+    renderProjectTracker(project);
+    if (inboxDialog.open) renderInbox();
+  },
+  onPmAnnouncement(agentId, text) {
+    const agent = getAgentById(agentId) || getAgentById('barnaby');
+    if (!agent || !text) return;
+    showSubtitle(`${agent.name} (PM)`, text, agent.color, 6200);
+    office.showAgentSpeech(agent.id, text.slice(0, 74), 5600);
+    voiceEngine.speak(text, agent.voice, {
+      onStart: () => office.setAgentSpeaking(agent.id, true),
+      onEnd: () => office.setAgentSpeaking(agent.id, false),
+    });
+  },
   onEmailReceived(email) {
     soundEngine.playEmailDing();
     const agent = getAgentById(email.agentId);
     const senderShort = agent ? agent.name : 'AI Agent';
-    showSubtitle(senderShort, `Boss! I finished "${email.prompt.slice(0, 48)}" and emailed your office PC!`, agent?.color || '#FFD166', 5400);
-    office.showAgentSpeech(email.agentId, 'Sent to your Boss PC! ✉️', 4500);
+    const bubbleMsg =
+      email.stage === 'design_approval'
+        ? 'Mockup pictures in Boss Mail! 🎨'
+        : email.stage === 'dev_delivery'
+          ? 'Live site ready in Boss Mail! 🚀'
+          : 'Sent brief to Boss Mail! ✉️';
+    office.showAgentSpeech(email.agentId, bubbleMsg, 4800);
     showEmailToast(email);
+    if (email.stage !== 'research') {
+      const firstSentence = email.summary.split(/(?<=[.!?])\s+/)[0] || email.summary;
+      showSubtitle(senderShort, firstSentence, agent?.color || '#FFD166', 5400);
+    }
     if (office.isBossSitting && !inboxDialog.open) {
       openInboxDialog(email.id);
     }
@@ -261,8 +346,8 @@ AGENTS.forEach((agent) => {
   btn.innerHTML = `
     <span class="roster-dot" style="background: ${agent.color}"></span>
     <span class="roster-meta">
-      <strong>${agent.name}</strong>
-      <small>${agent.slacker ? 'Doing nothing...' : agent.role}</small>
+      <strong>${escapeHtml(agent.name)}</strong>
+      <small>${escapeHtml(agent.role)}</small>
     </span>
   `;
   btn.addEventListener('click', () => {
@@ -275,21 +360,43 @@ AGENTS.forEach((agent) => {
 function updateRosterUI(agentId, state, statusText) {
   const btn = rosterItems.get(agentId);
   if (!btn) return;
-  btn.classList.toggle('is-working', state === 'working');
+  btn.classList.toggle('is-working', state === 'working' || state === 'coordinating');
   const small = btn.querySelector('small');
   const agent = getAgentById(agentId);
   if (small) {
-    if (state === 'working') {
+    if (state === 'working' || state === 'coordinating') {
       small.textContent = statusText || 'Working...';
-    } else if (agent?.slacker) {
-      small.textContent = 'Doing literally nothing';
     } else {
       small.textContent = agent?.role || 'Ready';
     }
   }
 }
 
-// Open / Close Agent Voice Interaction Dock
+function renderDockChatLog(agentId) {
+  const agent = getAgentById(agentId);
+  const history = agyClient.getHistory(agentId);
+  if (!history || history.length === 0) {
+    dockChatLog.hidden = true;
+    dockChatLog.innerHTML = '';
+    return;
+  }
+  dockChatLog.hidden = false;
+  dockChatLog.innerHTML = history
+    .slice(-8)
+    .map((turn) => {
+      const isBoss = turn.role === 'user';
+      return `
+        <div class="chat-bubble ${isBoss ? 'from-boss' : 'from-agent'}">
+          <strong>${escapeHtml(isBoss ? 'You (Boss)' : agent.name)}</strong>
+          <span>${escapeHtml(turn.text)}</span>
+        </div>
+      `;
+    })
+    .join('');
+  dockChatLog.scrollTop = dockChatLog.scrollHeight;
+}
+
+// Open / Close Agent Interactive Chat & Voice Dock
 function openAgentDock(agentId) {
   const agent = getAgentById(agentId);
   if (!agent) return;
@@ -301,9 +408,11 @@ function openAgentDock(agentId) {
   dockDot.style.background = agent.color;
   dockName.textContent = agent.name;
   dockRole.textContent = agent.role;
-  dockStatus.textContent = agent.slacker
-    ? 'Warning: Probably will refuse to work and sip boba instead.'
-    : 'Press Speak (or Space) and give a command in English!';
+  dockStatus.textContent = agent.isPM
+    ? 'Chat casually OR say "Make me a website..." to kick off Pip → Mochi → Byte!'
+    : 'Have small talk, ask questions, or assign a task in English!';
+
+  renderDockChatLog(agentId);
 
   quickPromptsEl.innerHTML = '';
   agent.quickPrompts.forEach((prompt) => {
@@ -312,7 +421,7 @@ function openAgentDock(agentId) {
     chip.className = 'prompt-chip';
     chip.textContent = prompt;
     chip.addEventListener('click', () => {
-      submitCommandToAgent(agent.id, prompt);
+      submitMessageToAgent(agent.id, prompt);
     });
     quickPromptsEl.appendChild(chip);
   });
@@ -330,8 +439,8 @@ function closeAgentDock(clearCam = true) {
   }
 }
 
-async function submitCommandToAgent(agentId, promptText) {
-  const cleaned = promptText.trim();
+async function submitMessageToAgent(agentId, rawText) {
+  const cleaned = rawText.trim();
   if (!cleaned) return;
   const agent = getAgentById(agentId);
   if (!agent) return;
@@ -339,23 +448,26 @@ async function submitCommandToAgent(agentId, promptText) {
   commandInput.value = '';
   voiceFeedback.hidden = true;
 
-  // Show Boss's spoken command in the cinematic subtitle bar
   showSubtitle('Boss', cleaned, '#93C5FD', 3200);
-  dockStatus.textContent = `${agent.name} is answering...`;
+  dockStatus.textContent = `${agent.name} is thinking...`;
 
-  const response = await agyClient.sendCommand(agentId, cleaned);
+  const response = await agyClient.talk(agentId, cleaned);
   if (!response) return;
 
-  const reply = response.voiceReply || 'On it, boss!';
-
-  if (response.slacker) {
-    soundEngine.playSlackerBoing();
-    dockStatus.textContent = 'Barnaby declined to work (0% productivity maintained).';
-  } else {
-    dockStatus.textContent = 'Started working! Walk back to your office & wait for the email ding!';
+  if (activeAgentId === agentId) {
+    renderDockChatLog(agentId);
   }
 
-  // Speak back in English with character-tuned voice + mouth/speech-bubble sync!
+  const reply = response.voiceReply || 'Got it, Boss!';
+
+  if (response.action === 'start_project') {
+    dockStatus.textContent = 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte localhost!';
+  } else if (response.action === 'start_task') {
+    dockStatus.textContent = 'On it! Walk back to your office desk and listen for the Boss Mail ding!';
+  } else {
+    dockStatus.textContent = 'Chatting — keep talking or ask for a task anytime!';
+  }
+
   setTimeout(() => {
     showSubtitle(agent.name, reply, agent.color, 6500);
     office.showAgentSpeech(agentId, reply, 6000);
@@ -363,7 +475,7 @@ async function submitCommandToAgent(agentId, promptText) {
       onStart: () => office.setAgentSpeaking(agentId, true),
       onEnd: () => office.setAgentSpeaking(agentId, false),
     });
-  }, 450);
+  }, 350);
 }
 
 // Voice Mic Button
@@ -386,7 +498,7 @@ function toggleMicCapture() {
     },
     onFinal(finalText) {
       commandInput.value = finalText;
-      submitCommandToAgent(targetAgent, finalText);
+      submitMessageToAgent(targetAgent, finalText);
     },
     onEnd() {
       btnMic.classList.remove('listening');
@@ -406,7 +518,18 @@ function toggleMicCapture() {
   }
 }
 
-// Inbox Rendering
+// Image Lightbox Helper (native <dialog>)
+function openImageLightbox(url, title, caption) {
+  lightboxTitle.textContent = title || 'Design Mockup Preview';
+  lightboxImg.src = url;
+  lightboxImg.alt = title || 'UI Design Mockup';
+  lightboxCaption.textContent = caption || '';
+  if (!imageLightbox.open) {
+    imageLightbox.showModal();
+  }
+}
+
+// UX-Friendly Boss Mail Rendering
 function openInboxDialog(focusEmailId = null) {
   hideEmailToast();
   if (focusEmailId) {
@@ -420,11 +543,41 @@ function openInboxDialog(focusEmailId = null) {
   }
 }
 
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+function getStageBadge(email) {
+  if (email.stage === 'design_approval') {
+    return { cls: 'stage-design', label: '🎨 Design Pictures' };
+  }
+  if (email.stage === 'dev_delivery') {
+    return { cls: 'stage-live', label: '🚀 Live Website' };
+  }
+  if (email.stage === 'research') {
+    return { cls: 'stage-research', label: '🔎 Research Brief' };
+  }
+  return { cls: '', label: '✉️ Delivery' };
+}
+
+function renderPipelineStepper(email) {
+  if (!email.projectId) return '';
+  const project = agyClient.projects.get(email.projectId);
+  const stage = project?.stage || email.stage;
+  const order = ['research', 'design', 'awaiting_design_approval', 'development', 'live_preview', 'completed'];
+  const idx = Math.max(0, order.indexOf(stage));
+  const steps = [
+    { label: '1. Pip Research', done: idx >= 1, cur: idx === 0 },
+    { label: '2. Mochi Pictures', done: idx >= 2, cur: idx === 1 },
+    { label: '3. Boss Approval', done: idx >= 3, cur: idx === 2 },
+    { label: '4. Byte Localhost', done: idx >= 5, cur: idx === 3 || idx === 4 },
+  ];
+  return `
+    <div class="pipeline-bar" aria-label="Project Pipeline Progress">
+      ${steps
+        .map(
+          (s) =>
+            `<div class="pipe-node ${s.done ? 'is-done' : s.cur ? 'is-current' : ''}"><span>${s.done ? '✓' : s.cur ? '●' : '○'}</span><span>${s.label}</span></div>`
+        )
+        .join('')}
+    </div>
+  `;
 }
 
 function renderInbox() {
@@ -432,13 +585,12 @@ function renderInbox() {
   inboxCountPill.textContent = `${emails.length} ${emails.length === 1 ? 'message' : 'messages'}`;
 
   if (emails.length === 0) {
-    inboxList.innerHTML = `<div style="padding:18px;font-size:0.82rem;color:#6e5e56;text-align:center;">Inbox is empty.<br/>Assign a task to an AI agent!</div>`;
+    inboxList.innerHTML = `<div style="padding:18px;font-size:0.82rem;color:#6e5e56;text-align:center;">Inbox is empty.<br/>Ask Barnaby (PM) to make a website!</div>`;
     inboxDetail.innerHTML = `
       <div class="inbox-empty">
         <div class="empty-envelope" aria-hidden="true">📬</div>
         <h2>No Work Emails Yet</h2>
-        <p>Walk up to <strong>Byte</strong>, <strong>Mochi</strong>, or <strong>Professor Pip</strong> and speak a command in English. Return to your Boss desk and their finished work will show up here!</p>
-        <p class="empty-tip">(P.S. Barnaby has never sent an email in his entire career.)</p>
+        <p>Walk up to <strong>Barnaby (Project Manager)</strong> and say <em>"Make me a website for a coffee shop"</em>! He'll send <strong>Pip</strong> to research, pass it to <strong>Mochi</strong> for visual UI pictures, and once you approve, automatically hand it to <strong>Byte</strong> to build and launch live on localhost!</p>
       </div>
     `;
     return;
@@ -450,22 +602,41 @@ function renderInbox() {
 
   inboxList.innerHTML = '';
   emails.forEach((email) => {
+    const agent = getAgentById(email.agentId);
+    const badge = getStageBadge(email);
     const row = document.createElement('button');
     row.type = 'button';
     row.className = `mail-row${email.id === selectedEmailId ? ' selected' : ''}${email.read ? '' : ' unread'}`;
-    const statusLabel =
-      email.status === 'approved'
-        ? '✓ Approved'
-        : email.status === 'revision_requested'
-          ? '↻ Revision Sent'
-          : '● Needs Review';
+
+    let statusLabel = '● Ready';
+    let needsAction = false;
+    if (email.status === 'approved') {
+      statusLabel = email.stage === 'design_approval' ? '✓ Sent to Byte' : '✓ Approved';
+    } else if (email.status === 'revision_requested') {
+      statusLabel = '↻ Revising';
+    } else if (email.stage === 'design_approval') {
+      statusLabel = '● Approve Design';
+      needsAction = true;
+    } else if (email.stage === 'dev_delivery') {
+      statusLabel = '● Check Live Site';
+      needsAction = true;
+    } else {
+      statusLabel = '✓ Brief Sent';
+    }
+
     row.innerHTML = `
       <div class="mail-row-top">
-        <span class="mail-row-sender">${escapeHtml(email.fromName.split(' (')[0])}</span>
+        <span class="mail-row-sender">
+          <span class="sender-dot" style="background:${agent?.color || '#3B6EA5'}"></span>
+          ${escapeHtml(email.fromName.split(' (')[0])}
+        </span>
         <span>${escapeHtml(email.timestamp)}</span>
       </div>
       <div class="mail-row-subject">${escapeHtml(email.subject)}</div>
-      <div class="mail-row-status">${statusLabel}</div>
+      <div class="mail-row-badges">
+        <span class="stage-pill ${badge.cls}">${badge.label}</span>
+        <span class="mail-row-status${needsAction ? ' needs-action' : ''}">${statusLabel}</span>
+      </div>
     `;
     row.addEventListener('click', () => {
       selectedEmailId = email.id;
@@ -479,57 +650,207 @@ function renderInbox() {
   if (!active) return;
   if (!active.read) agyClient.markRead(active.id);
 
+  const agent = getAgentById(active.agentId);
+  const badge = getStageBadge(active);
+
+  // Highlights section (clean executive summary cards instead of walls of text!)
+  const highlightsHtml =
+    Array.isArray(active.highlights) && active.highlights.length > 0
+      ? `<div class="highlights-grid">${active.highlights
+          .map((h) => `<div class="highlight-item">✦ ${escapeHtml(h)}</div>`)
+          .join('')}</div>`
+      : '';
+
+  // Mochi Visual Mockups Gallery + Palette
+  let galleryHtml = '';
+  if (Array.isArray(active.images) && active.images.length > 0) {
+    const swatchesHtml =
+      Array.isArray(active.palette) && active.palette.length > 0
+        ? `<div class="palette-strip">${active.palette
+            .map(
+              (s) =>
+                `<span class="swatch-chip"><span class="swatch-dot" style="background:${escapeHtml(s.hex)}"></span>${escapeHtml(s.name)} <code>${escapeHtml(s.hex)}</code></span>`
+            )
+            .join('')}</div>`
+        : '';
+
+    galleryHtml = `
+      <section class="design-gallery-section" aria-label="Visual UI Mockup Pictures">
+        <div class="section-label">
+          <span>🖼️ Visual UI/UX Mockup Pictures</span>
+          <span class="section-sub">Click any picture to inspect full-screen</span>
+        </div>
+        <div class="mockup-grid">
+          ${active.images
+            .map(
+              (img, idx) => `
+            <button type="button" class="mockup-card" data-img-index="${idx}">
+              <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title)}" loading="lazy" />
+              <div class="mockup-card-meta">
+                <strong>${escapeHtml(img.title)}</strong>
+                <small>${escapeHtml(img.caption || '')}</small>
+              </div>
+            </button>`
+            )
+            .join('')}
+        </div>
+        ${swatchesHtml}
+      </section>
+    `;
+  }
+
+  // Byte Live Localhost / Interactive Website Preview
+  let livePreviewHtml = '';
+  if (active.previewUrl || active.previewHtml) {
+    const isRealLocalhost = active.previewUrl && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(active.previewUrl);
+    const displayUrl = isRealLocalhost ? active.previewUrl : 'Live Interactive Website Preview';
+    livePreviewHtml = `
+      <section class="live-preview-card" aria-label="Live Website Preview">
+        <div class="preview-toolbar">
+          <a id="btn-open-live-site" class="preview-url-pill" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer">
+            🌐 ${escapeHtml(displayUrl)} ↗
+          </a>
+          <div class="preview-controls">
+            <button id="btn-vp-desktop" type="button" class="btn-chip ${previewViewportMode === 'desktop' ? 'btn-primary' : ''}">🖥️ Desktop</button>
+            <button id="btn-vp-mobile" type="button" class="btn-chip ${previewViewportMode === 'mobile' ? 'btn-primary' : ''}">📱 Mobile</button>
+            <a class="btn-chip btn-success" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open New Tab ↗</a>
+          </div>
+        </div>
+        <div class="preview-stage">
+          <iframe
+            id="live-site-iframe"
+            class="preview-iframe ${previewViewportMode === 'mobile' ? 'is-mobile' : ''}"
+            title="Live Preview of ${escapeHtml(active.subject)}"
+            sandbox="allow-scripts allow-forms allow-same-origin"
+          ></iframe>
+        </div>
+      </section>
+    `;
+  }
+
+  // File chips
   const filesHtml =
     Array.isArray(active.files) && active.files.length > 0
-      ? `<span>📁 ${active.files.map(escapeHtml).join(', ')}</span>`
+      ? `<div class="file-chips">${active.files.map((f) => `<span class="file-chip">📁 ${escapeHtml(f)}</span>`).join('')}</div>`
       : '';
 
   const toolItems = (active.toolLog || []).map((t) => `<li>${escapeHtml(t)}</li>`).join('');
 
+  // Tailored Action Bar
+  const isDesign = active.stage === 'design_approval';
+  const isDev = active.stage === 'dev_delivery';
+  const approveText =
+    active.status === 'approved'
+      ? isDesign
+        ? '✅ Approved & Handed Off to Byte!'
+        : '🚀 Project Shipped!'
+      : isDesign
+        ? '✅ Approve Design & Hand Off to Byte (Dev) →'
+        : isDev
+          ? '🚀 Approve & Ship Live Website'
+          : '✅ Approve & Send Kudos';
+
+  const revPlaceholder = isDesign
+    ? 'Ask Mochi to tweak colors, dark mode, vibe...'
+    : isDev
+      ? 'Ask Byte for a tweak on the live site...'
+      : 'Ask for a follow-up or tweak...';
+
+  const revBtnText = isDesign ? '↻ Revise Pictures' : isDev ? '↻ Update Site' : '↻ Request Revision';
+
   inboxDetail.innerHTML = `
-    <div class="email-header">
-      <h2>${escapeHtml(active.subject)}</h2>
-      <div class="email-meta">
-        <span><strong>From:</strong> ${escapeHtml(active.fromName)}</span>
-        <span><strong>Time:</strong> ${escapeHtml(active.timestamp)} (${active.durationSec}s)</span>
-        <span><strong>Engine:</strong> ${escapeHtml(active.backend)}</span>
-        ${filesHtml}
+    <div class="email-header-card">
+      <div class="email-sender-wrap">
+        <div class="email-avatar" style="background:${agent?.color || '#3B6EA5'}">${escapeHtml((agent?.name || 'A')[0])}</div>
+        <div>
+          <h2>${escapeHtml(active.subject)}</h2>
+          <div class="email-meta">
+            <span><strong>${escapeHtml(active.fromName)}</strong></span>
+            <span>🕒 ${escapeHtml(active.timestamp)} (${active.durationSec}s)</span>
+            <span>⚡ ${escapeHtml(active.backend)}</span>
+          </div>
+        </div>
       </div>
+      <span class="stage-pill ${badge.cls}">${badge.label}</span>
     </div>
 
-    <div class="email-summary">${escapeHtml(active.summary)}</div>
+    ${renderPipelineStepper(active)}
 
-    <pre class="code-block">${escapeHtml(active.deliverable)}</pre>
+    <div class="email-summary-card" style="border-left-color:${agent?.color || '#2EB89B'}">
+      ${escapeHtml(active.summary)}
+    </div>
 
-    <details class="tool-log">
-      <summary>Agent Activity & Antigravity Steps (${(active.toolLog || []).length})</summary>
-      <ul>${toolItems}</ul>
+    ${highlightsHtml}
+    ${galleryHtml}
+    ${livePreviewHtml}
+    ${filesHtml}
+
+    <details class="email-disclosure">
+      <summary>Technical Details, Code &amp; Agent Steps (${(active.toolLog || []).length})</summary>
+      <div class="disclosure-body">
+        ${toolItems ? `<ul style="margin-bottom:10px">${toolItems}</ul>` : ''}
+        <pre class="code-block">${escapeHtml(active.deliverable)}</pre>
+      </div>
     </details>
 
     <div class="email-actions">
       <button id="btn-approve-work" type="button" class="btn-chip btn-success" ${active.status === 'approved' ? 'disabled' : ''}>
-        ${active.status === 'approved' ? '🎉 Kudos Sent!' : '✅ Approve & Send Kudos'}
+        ${approveText}
       </button>
-      <input id="revision-feedback" type="text" class="revision-input" placeholder="Or ask for a tweak..." />
-      <button id="btn-revise-work" type="button" class="btn-chip">↻ Request Revision</button>
+      <input id="revision-feedback" type="text" class="revision-input" placeholder="${escapeHtml(revPlaceholder)}" />
+      <button id="btn-revise-work" type="button" class="btn-chip">${revBtnText}</button>
     </div>
   `;
 
+  // Wire iframe src / srcdoc safely
+  const iframe = document.getElementById('live-site-iframe');
+  if (iframe) {
+    if (active.previewUrl && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(active.previewUrl)) {
+      iframe.src = active.previewUrl;
+    } else if (active.previewHtml) {
+      iframe.srcdoc = active.previewHtml;
+    } else if (active.previewUrl) {
+      iframe.src = active.previewUrl;
+    }
+  }
+
+  // Wire Desktop / Mobile viewport toggles
+  document.getElementById('btn-vp-desktop')?.addEventListener('click', () => {
+    previewViewportMode = 'desktop';
+    renderInbox();
+  });
+  document.getElementById('btn-vp-mobile')?.addEventListener('click', () => {
+    previewViewportMode = 'mobile';
+    renderInbox();
+  });
+
+  // Wire Lightbox click on Mochi's mockup pictures
+  inboxDetail.querySelectorAll('.mockup-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const idx = Number(card.dataset.imgIndex);
+      const img = active.images?.[idx];
+      if (img) openImageLightbox(img.url, img.title, img.caption);
+    });
+  });
+
+  // Wire Approve & Revise buttons
   document.getElementById('btn-approve-work')?.addEventListener('click', () => {
     soundEngine.playKudosFanfare();
     agyClient.reviewEmail(active.id, 'approve');
     renderInbox();
-    const agent = getAgentById(active.agentId);
-    if (agent) {
-      voiceEngine.speak('Woohoo! Thank you boss! Ready for the next mission!', agent.voice);
+    if (isDesign) {
+      inboxDialog.close();
+      showSubtitle('Boss', 'Design approved! Watch Byte build & launch it live!', '#93C5FD', 4500);
+    } else if (agent) {
+      voiceEngine.speak('Woohoo! Thank you Boss! Ready for the next mission!', agent.voice);
     }
   });
 
   document.getElementById('btn-revise-work')?.addEventListener('click', () => {
-    const feedback = document.getElementById('revision-feedback')?.value || 'Please refine and polish.';
+    const feedback = document.getElementById('revision-feedback')?.value?.trim() || 'Please refine and polish.';
     agyClient.reviewEmail(active.id, 'revise', feedback);
     inboxDialog.close();
-    showSubtitle('Boss', `Sent revision feedback back to ${active.fromName.split(' (')[0]}!`, '#93C5FD', 3500);
+    showSubtitle('Boss', `Sent revision feedback to ${active.fromName.split(' (')[0]}: "${feedback}"`, '#93C5FD', 4000);
   });
 }
 
@@ -539,7 +860,7 @@ btnMic.addEventListener('click', toggleMicCapture);
 commandForm.addEventListener('submit', (e) => {
   e.preventDefault();
   if (!activeAgentId) return;
-  submitCommandToAgent(activeAgentId, commandInput.value);
+  submitMessageToAgent(activeAgentId, commandInput.value);
 });
 
 btnCloseDock.addEventListener('click', () => closeAgentDock(true));
@@ -559,14 +880,14 @@ btnConnection.addEventListener('click', () => settingsDialog.showModal());
 
 toastOpenBtn.addEventListener('click', () => {
   hideEmailToast();
-  office.walkToBossDesk();
+  openInboxDialog(latestToastEmailId);
 });
 
-// Flush deferred toast after modal dialog closes
-[inboxDialog, settingsDialog].forEach((dlg) => {
+// Flush deferred toast & clear dialog returnValue (Modern Web Guidance)
+[inboxDialog, settingsDialog, imageLightbox].forEach((dlg) => {
   dlg.addEventListener('close', () => {
     dlg.returnValue = '';
-    if (pendingToastEmail) {
+    if (pendingToastEmail && !document.querySelector('dialog[open]')) {
       const next = pendingToastEmail;
       pendingToastEmail = null;
       setTimeout(() => showEmailToast(next), 250);
@@ -596,7 +917,7 @@ btnAudio.addEventListener('click', () => {
   btnAudio.setAttribute('aria-pressed', String(audioEnabled));
 });
 
-// Clean HUD Cinema Mode Toggle (for crisp social media screen recording!)
+// Clean HUD Cinema Mode Toggle
 function toggleCinemaMode(force = null) {
   const next = force === null ? !document.body.classList.contains('cinema-mode') : force;
   document.body.classList.toggle('cinema-mode', next);
@@ -605,7 +926,7 @@ function toggleCinemaMode(force = null) {
 btnCinema.addEventListener('click', () => toggleCinemaMode(true));
 btnExitCinema.addEventListener('click', () => toggleCinemaMode(false));
 
-// Settings Form & Creator Extras
+// Settings Form & Quick Helpers
 settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   chkForceDemo.checked = false;
@@ -631,18 +952,15 @@ btnCopySetup.addEventListener('click', async () => {
   }
 });
 
-document.getElementById('btn-trigger-snore')?.addEventListener('click', () => {
+document.getElementById('btn-trigger-pm-demo')?.addEventListener('click', () => {
   settingsDialog.close();
-  selectCamera('barnaby');
-  soundEngine.playSnore();
-  office.showAgentSpeech('barnaby', 'Zzz... syncing with my pillow...', 4500);
-  showSubtitle('Barnaby', 'Zzz... sorry boss, dreaming about coffee...', '#FF7E47', 4500);
+  selectCamera('overview');
+  submitMessageToAgent('barnaby', 'Make me a website for a specialty coffee shop');
 });
 
 document.getElementById('btn-trigger-demo-mail')?.addEventListener('click', () => {
   settingsDialog.close();
-  agyClient.sendCommand('byte', 'Build a quick hello-world status widget');
-  showSubtitle('Byte', 'On it boss! Finishing a demo task to send to your office PC!', '#2EB89B', 4200);
+  submitMessageToAgent('mochi', 'Design visual UI mockups for a cozy bakery website');
 });
 
 document.getElementById('btn-jump-barnaby')?.addEventListener('click', () => {
@@ -668,13 +986,13 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Startup connection probe + friendly welcome subtitle
+// Startup connection + welcome subtitle
 agyClient.connect();
 setTimeout(() => {
   showSubtitle(
     'Welcome Boss!',
-    'Walk up to Byte, Mochi, Pip—or catch Barnaby doing nothing! Click any desk or use WASD.',
+    'Chat freely with anyone—or tell Barnaby (Project Manager) "Make me a website" to watch Pip, Mochi & Byte build it live!',
     '#FFD166',
-    6200
+    6800
   );
 }, 600);
