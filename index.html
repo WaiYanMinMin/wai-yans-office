@@ -155,7 +155,12 @@
               <div id="dock-status" class="dock-status">Chat naturally or give a task in English!</div>
             </div>
           </div>
-          <button id="btn-close-dock" type="button" class="icon-close-btn" aria-label="Close interaction panel">✕</button>
+          <div class="dock-header-right">
+            <button id="dock-ai-pill" type="button" class="ai-engine-pill is-offline" title="Click to configure Live Gemini AI">
+              ⚠️ Offline Replies • Connect Gemini
+            </button>
+            <button id="btn-close-dock" type="button" class="icon-close-btn" aria-label="Close interaction panel">✕</button>
+          </div>
         </div>
 
         <div id="dock-chat-log" class="dock-chat-log" aria-live="polite" hidden></div>
@@ -243,15 +248,42 @@
 
       <div class="settings-body">
         <div id="settings-status-banner" class="settings-banner">
-          <strong id="settings-mode-title">Built-in Studio Mode</strong>
+          <strong id="settings-mode-title">Offline Studio Mode (Scripted Replies)</strong>
           <p id="settings-mode-desc">
-            Chat naturally with every agent and run the full Barnaby PM → Pip → Mochi visual mockups → Byte preview
-            pipeline instantly! Connect the Python bridge below for live Gemini chat &amp; real <code>http://localhost:4101</code> sites.
+            Paste your Gemini API key below so every agent chats like a real person using Gemini! (Your key is saved only
+            in your own browser's local storage.)
           </p>
         </div>
 
+        <form id="gemini-key-form" class="settings-form gemini-key-card">
+          <label class="field-label" for="input-gemini-key">
+            1. Live Gemini API Key <span class="label-hint">(Instant human-like chat — no Python needed)</span>
+          </label>
+          <div class="field-row">
+            <input
+              id="input-gemini-key"
+              type="password"
+              class="text-input"
+              placeholder="Paste Gemini API key (AIza...)"
+              autocomplete="off"
+            />
+            <select id="select-gemini-model" class="model-select" aria-label="Gemini model">
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+            </select>
+            <button id="btn-save-gemini" type="submit" class="btn-chip btn-success">Test &amp; Save</button>
+          </div>
+          <div id="gemini-key-feedback" class="key-feedback" hidden></div>
+          <p class="setup-note">
+            Get a free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
+            Leave empty and click Test &amp; Save to clear.
+          </p>
+        </form>
+
         <form id="settings-form" class="settings-form">
-          <label class="field-label" for="input-bridge-url">Local Bridge Server URL</label>
+          <label class="field-label" for="input-bridge-url">
+            2. Local Python Bridge URL <span class="label-hint">(Optional — for real <code>http://localhost:4101+</code> sites &amp; workspace files)</span>
+          </label>
           <div class="field-row">
             <input
               id="input-bridge-url"
@@ -265,20 +297,20 @@
 
           <label class="checkbox-row">
             <input id="chk-force-demo" type="checkbox" />
-            <span>Stay in Offline Studio Mode (zero API keys needed)</span>
+            <span>Force Offline Studio Mode (skip Gemini &amp; bridge)</span>
           </label>
         </form>
 
         <div class="setup-box">
           <div class="setup-box-header">
-            <strong>Run Live Gemini &amp; Localhost Bridge on Your PC</strong>
+            <strong>Run Live Bridge Locally (for real localhost sites)</strong>
             <button id="btn-copy-setup" type="button" class="btn-chip">Copy Command</button>
           </div>
           <pre id="setup-cmd" class="code-block">pip install -r server/requirements.txt
 export GEMINI_API_KEY="your_api_key_here"
 python server/antigravity_bridge.py --workspace /path/to/your/project --allow-write</pre>
           <p class="setup-note">
-            Powers natural Gemini small talk, Mochi's visual UI mockup gallery, and real <code>http://localhost:4101+</code> servers launched by Byte!
+            When connected, Byte launches real <code>http://localhost:4101+</code> servers and the bridge auto-reconnects when you reload!
           </p>
         </div>
 

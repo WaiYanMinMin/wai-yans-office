@@ -27,10 +27,13 @@ import re
 import shutil
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,6 +44,19 @@ from pydantic import BaseModel
 _SERVER_DIR = Path(__file__).resolve().parent
 if str(_SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(_SERVER_DIR))
+
+# Auto-load .env from repo root or cwd if GEMINI_API_KEY is not already exported
+for _env_candidate in (_SERVER_DIR.parent / ".env", Path.cwd() / ".env"):
+    if _env_candidate.is_file():
+        for _line in _env_candidate.read_text(encoding="utf-8", errors="ignore").splitlines():
+            _s = _line.strip()
+            if not _s or _s.startswith("#") or "=" not in _s:
+                continue
+            _k, _v = _s.split("=", 1)
+            _k = _k.strip()
+            _v = _v.strip().strip('"').strip("'")
+            if _k and _k not in os.environ:
+                os.environ[_k] = _v
 
 from deliverable_studio import (
     PreviewServerManager,
@@ -66,6 +82,7 @@ except ImportError:
 
 HAS_AGY_CLI = shutil.which("agy") is not None
 CHAT_MODEL = os.environ.get("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
+MODEL_FALLBACKS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
 
 AGENT_PROFILES: Dict[str, Dict[str, Any]] = {
     "byte": {
@@ -214,17 +231,17 @@ class OfficeBridgeState:
 
 
 def _detect_default_mode() -> str:
-    has_key = bool(os.environ.get("GEMINI_API_KEY"))
+    has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     if HAS_AGY_SDK and has_key:
         return "sdk"
     if HAS_AGY_CLI:
         return "cli"
-    if HAS_GENAI and has_key:
+    if has_key:
         return "gemini"
     return "demo"
 
 
-app = FastAPI(title="Wai Yan's Office — Live Antigravity Bridge", version="2.0.0")
+app = FastAPI(title="Wai Yan's Office — Live Antigravity Bridge", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -241,7 +258,7 @@ STATE = OfficeBridgeState(
 
 
 # ---------------------------------------------------------------------------
-# Natural Small-Talk & Intent Routing (Gemini + Smart Fallback)
+# Natural Small-Talk & Intent Routing (Live Gemini REST + SDK + Fallback)
 # ---------------------------------------------------------------------------
 
 WORK_VERBS_RE = re.compile(
@@ -272,75 +289,157 @@ def _talk_system_prompt(agent_id: str) -> str:
     status = f"You are currently busy working on: '{current}'." if current else "You are currently free."
     if profile.get("is_pm"):
         action_rule = (
-            "Use action 'start_project' when the Boss asks to make, build, create, launch, or manage a website, app, "
-            "or multi-step project (e.g. 'Make me a website', 'Build a coffee shop site'). Put a clean project brief "
-            "in 'task' and say enthusiastically in 'reply' that you're kicking off Professor Pip on research first, "
-            "then Mochi on visual mockups for Boss approval, then Byte on dev + localhost. "
-            "For greetings, small talk, jokes, status questions, or casual brainstorming, use action 'chat'."
+            "Return action 'start_project' ONLY when Wai Yan clearly asks you to make, build, create, launch, or manage "
+            "a website, app, or team project (e.g. 'Make me a website', 'Build a coffee shop site'). Put a clear project "
+            "brief in 'task' and confirm naturally in 'reply' that you are sending Professor Pip to research first, then "
+            "Mochi for visual mockups for Boss approval, then Byte on dev + localhost. "
+            "For EVERYTHING else—greetings, small talk, personal questions, opinions, jokes, venting, brainstorming, "
+            "follow-up questions—return action 'chat' and have a real, engaging human conversation!"
         )
     else:
         action_rule = (
-            "Use action 'start_task' ONLY when the Boss clearly asks you to do concrete work right now in your role "
-            "(build, fix, design, research, audit, etc.). Put the task in 'task' and reply warmly saying you'll email "
-            "their Boss PC when done. For greetings, small talk, jokes, opinions, questions about the team/office, "
-            "or vague chat, use action 'chat'."
+            "Return action 'start_task' ONLY when Wai Yan clearly asks you to do concrete work right now in your role "
+            "(build, fix, design, research, audit, etc.). Put the task in 'task' and confirm naturally that you'll email "
+            "their Boss PC when done. For EVERYTHING else—small talk, greetings, feelings, random topics, life, hobbies, "
+            "jokes, opinions, follow-ups—return action 'chat' and converse naturally like a real person!"
         )
     return (
         f"{profile['personality']}\n"
-        f"Your role is {profile['role']} at Wai Yan's Office. The user is your Boss, Wai Yan, who walked up to "
-        f"your desk and is chatting by voice. Coworkers: Barnaby (Project Manager), Professor Pip (Researcher), "
-        f"Mochi (UI/UX Designer), Byte (Developer). {status} {_active_project_summary()}\n\n"
-        "Rules:\n"
-        "- Reply is spoken aloud via TTS: keep it warm, witty, natural, 1 to 3 short sentences, plain text only "
-        "(no markdown, no emojis, no bullet lists, no code).\n"
-        "- Remember earlier turns and chat casually like a real smart teammate.\n"
+        f"Your role is {profile['role']} at Wai Yan's Office. The person talking to you is Wai Yan (your Boss and friend), "
+        f"who walked up to your desk. Teammates: Barnaby (Project Manager), Professor Pip (Research & QA), "
+        f"Mochi (UI/UX Designer), Byte (Full-Stack Developer). {status} {_active_project_summary()}\n\n"
+        "CRITICAL CONVERSATION STYLE:\n"
+        "- Respond directly and thoughtfully to the SPECIFIC thing Wai Yan just said—NEVER use generic filler like "
+        "'always fun chatting with you' or 'tell me whenever you want a task'.\n"
+        "- Talk like a real human coworker chatting face-to-face: natural phrasing, genuine curiosity, varied tone, "
+        "and occasional brief follow-up questions.\n"
+        "- Reply is spoken aloud via voice synthesis: keep it concise and natural (1 to 3 spoken sentences), plain text "
+        "only (no markdown, no emojis, no bullet lists, no code).\n"
         f"- {action_rule}\n"
-        "Return strict JSON: {reply: string, action: 'chat'|'start_task'|'start_project', task: string}."
+        "Return ONLY valid JSON: {\"reply\": string, \"action\": \"chat\"|\"start_task\"|\"start_project\", \"task\": string}."
     )
 
 
-async def _gemini_talk(agent_id: str, message: str, history: List[ChatTurn]) -> Optional[Dict[str, Any]]:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not (HAS_GENAI and api_key):
+def _parse_json_reply(raw_text: str) -> Optional[Dict[str, Any]]:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.I).strip()
+    if not cleaned:
         return None
     try:
-        client = genai.Client(api_key=api_key)
-        contents = []
-        for turn in history[-16:]:
-            role = "model" if turn.role == "model" else "user"
-            if turn.text.strip():
-                contents.append(genai_types.Content(role=role, parts=[genai_types.Part(text=turn.text)]))
-        contents.append(genai_types.Content(role="user", parts=[genai_types.Part(text=message)]))
-
-        resp = await client.aio.models.generate_content(
-            model=CHAT_MODEL,
-            contents=contents,
-            config=genai_types.GenerateContentConfig(
-                system_instruction=_talk_system_prompt(agent_id),
-                temperature=0.9,
-                response_mime_type="application/json",
-                response_schema={
-                    "type": "OBJECT",
-                    "properties": {
-                        "reply": {"type": "STRING"},
-                        "action": {"type": "STRING", "enum": ["chat", "start_task", "start_project"]},
-                        "task": {"type": "STRING"},
-                    },
-                    "required": ["reply", "action"],
-                },
-            ),
-        )
-        data = json.loads(resp.text or "{}")
-        reply = str(data.get("reply", "")).strip()
-        if not reply:
-            return None
-        return {
-            "reply": reply,
-            "action": data.get("action", "chat"),
-            "task": str(data.get("task") or "").strip(),
-        }
+        data = json.loads(cleaned)
+        if isinstance(data, dict) and data.get("reply"):
+            return data
     except Exception:
-        return None
+        pass
+    m = re.search(r"\{[\s\S]*\}", cleaned)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+            if isinstance(data, dict) and data.get("reply"):
+                return data
+        except Exception:
+            pass
+    if not cleaned.startswith("{"):
+        return {"reply": cleaned, "action": "chat", "task": ""}
+    return None
+
+
+def _call_gemini_rest_sync(
+    api_key: str,
+    model: str,
+    system_instruction: str,
+    contents: List[Dict[str, Any]],
+    *,
+    json_mode: bool = False,
+    temperature: float = 0.9,
+) -> str:
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+    )
+    gen_cfg: Dict[str, Any] = {"temperature": temperature}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+    body = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        try:
+            err_msg = json.loads(err_body).get("error", {}).get("message", err_body)
+        except Exception:
+            err_msg = err_body
+        raise RuntimeError(f"HTTP {exc.code}: {err_msg}") from exc
+
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Empty Gemini response (no candidates)")
+    parts = candidates[0].get("content", {}).get("parts") or []
+    return "".join(str(p.get("text", "")) for p in parts).strip()
+
+
+async def _gemini_talk(
+    agent_id: str, message: str, history: List[ChatTurn]
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, "GEMINI_API_KEY is not set on the bridge server."
+
+    contents: List[Dict[str, Any]] = []
+    for turn in history[-18:]:
+        role = "model" if turn.role == "model" else "user"
+        if turn.text.strip():
+            contents.append({"role": role, "parts": [{"text": turn.text.strip()}]})
+    contents.append({"role": "user", "parts": [{"text": message}]})
+
+    models_to_try = [CHAT_MODEL] + [m for m in MODEL_FALLBACKS if m != CHAT_MODEL]
+    last_err = "Unknown Gemini error"
+    sys_prompt = _talk_system_prompt(agent_id)
+
+    for model in models_to_try:
+        try:
+            raw_text = await asyncio.to_thread(
+                _call_gemini_rest_sync,
+                api_key,
+                model,
+                sys_prompt,
+                contents,
+                json_mode=True,
+                temperature=0.92,
+            )
+            data = _parse_json_reply(raw_text)
+            if data and str(data.get("reply", "")).strip():
+                action = data.get("action", "chat")
+                if action not in ("chat", "start_task", "start_project"):
+                    action = "chat"
+                print(f"[GEMINI] {agent_id} replied via {model} (action={action})")
+                return (
+                    {
+                        "reply": str(data["reply"]).strip(),
+                        "action": action,
+                        "task": str(data.get("task") or "").strip(),
+                        "model": model,
+                    },
+                    None,
+                )
+            last_err = f"{model}: Could not parse reply"
+        except Exception as exc:
+            last_err = f"{model}: {exc}"
+            print(f"[GEMINI ERROR] {last_err}")
+            if "API key" in last_err or "HTTP 401" in last_err or "HTTP 403" in last_err:
+                break
+
+    return None, last_err
 
 
 def _local_talk_fallback(agent_id: str, message: str) -> Dict[str, Any]:
@@ -453,22 +552,28 @@ def _create_email(
 
 
 async def _gemini_text(system_instruction: str, prompt: str) -> Optional[str]:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not (HAS_GENAI and api_key):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
         return None
-    try:
-        client = genai.Client(api_key=api_key)
-        resp = await client.aio.models.generate_content(
-            model=CHAT_MODEL,
-            contents=prompt,
-            config=genai_types.GenerateContentConfig(
-                system_instruction=system_instruction,
+    models_to_try = [CHAT_MODEL] + [m for m in MODEL_FALLBACKS if m != CHAT_MODEL]
+    for model in models_to_try:
+        try:
+            text = await asyncio.to_thread(
+                _call_gemini_rest_sync,
+                api_key,
+                model,
+                system_instruction,
+                [{"role": "user", "parts": [{"text": prompt}]}],
+                json_mode=False,
                 temperature=0.7,
-            ),
-        )
-        return (resp.text or "").strip() or None
-    except Exception:
-        return None
+            )
+            if text:
+                return text
+        except Exception as exc:
+            print(f"[GEMINI TEXT ERROR] {model}: {exc}")
+            if "API key" in str(exc) or "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
+                break
+    return None
 
 
 async def _maybe_generate_imagen_hero(out_dir: Path, url_prefix: str, prompt: str, brand: str) -> Optional[Dict[str, str]]:
@@ -612,7 +717,7 @@ async def _run_research_stage(prompt: str, project_id: Optional[str] = None) -> 
         research_text = res["deliverable"]
         tool_log = res["toolLog"]
         backend = res["backend"]
-    elif HAS_GENAI and os.environ.get("GEMINI_API_KEY"):
+    elif os.environ.get("GEMINI_API_KEY", "").strip():
         await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "✨ Synthesizing Gemini research...", "progress": 68})
         research_text = await _gemini_text(
             AGENT_PROFILES["pip"]["system_instructions"],
@@ -1037,19 +1142,44 @@ async def _run_single_agent_job(agent_id: str, prompt: str, allow_write: bool, f
 # FastAPI Routes
 # ---------------------------------------------------------------------------
 
+class ConfigUpdateRequest(BaseModel):
+    gemini_api_key: Optional[str] = None
+    chat_model: Optional[str] = None
+
+
+class DispatchRequest(BaseModel):
+    action: str  # "start_project" | "start_task"
+    task: str
+    allow_write: Optional[bool] = None
+
+
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
+    has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     return {
         "status": "ok",
         "mode": STATE.mode,
         "hasSdk": HAS_AGY_SDK,
         "hasCli": HAS_AGY_CLI,
-        "hasGemini": HAS_GENAI and bool(os.environ.get("GEMINI_API_KEY")),
+        "hasGemini": has_key,
+        "chatModel": CHAT_MODEL,
         "workspace": STATE.workspace,
         "allowWrite": STATE.allow_write,
         "agentStates": STATE.agent_states,
         "previews": STATE.preview_manager.list_running(),
     }
+
+
+@app.post("/api/config")
+async def update_config(req: ConfigUpdateRequest) -> Dict[str, Any]:
+    global CHAT_MODEL
+    if req.gemini_api_key is not None and req.gemini_api_key.strip():
+        os.environ["GEMINI_API_KEY"] = req.gemini_api_key.strip()
+    if req.chat_model and req.chat_model.strip():
+        CHAT_MODEL = req.chat_model.strip()
+    if STATE.mode == "demo" and os.environ.get("GEMINI_API_KEY", "").strip():
+        STATE.mode = _detect_default_mode()
+    return await health()
 
 
 @app.get("/previews/{project_id}/{subpath:path}")
@@ -1061,6 +1191,36 @@ async def serve_preview_asset(project_id: str, subpath: str) -> FileResponse:
     return FileResponse(target)
 
 
+@app.post("/api/agents/{agent_id}/dispatch")
+async def dispatch_agent_work(agent_id: str, req: DispatchRequest) -> Dict[str, Any]:
+    profile = AGENT_PROFILES.get(agent_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"Unknown agent '{agent_id}'")
+    task_text = req.task.strip()
+    if not task_text:
+        raise HTTPException(status_code=400, detail="Task cannot be empty")
+    allow_write = STATE.allow_write if req.allow_write is None else req.allow_write
+    project_obj = None
+
+    if req.action == "start_project" or profile.get("is_pm"):
+        bp = infer_blueprint(task_text)
+        pid = f"proj-{uuid.uuid4().hex[:6]}"
+        project_obj = {
+            "id": pid,
+            "title": bp["brand"],
+            "prompt": task_text,
+            "stage": "research",
+            "allow_write": allow_write,
+            "createdAt": time.strftime("%I:%M %p").lstrip("0"),
+        }
+        STATE.projects[pid] = project_obj
+        asyncio.create_task(_run_pm_pipeline_until_design_approval(pid))
+    else:
+        asyncio.create_task(_run_single_agent_job(agent_id, task_text, allow_write))
+
+    return {"ok": True, "agentId": agent_id, "project": project_obj}
+
+
 @app.post("/api/agents/{agent_id}/talk")
 async def talk_to_agent(agent_id: str, req: TalkRequest) -> Dict[str, Any]:
     profile = AGENT_PROFILES.get(agent_id)
@@ -1070,7 +1230,16 @@ async def talk_to_agent(agent_id: str, req: TalkRequest) -> Dict[str, Any]:
     if not msg:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    decision = await _gemini_talk(agent_id, msg, req.history) or _local_talk_fallback(agent_id, msg)
+    gemini_decision, gemini_err = await _gemini_talk(agent_id, msg, req.history)
+    if gemini_decision:
+        decision = gemini_decision
+        chat_engine = "gemini"
+        chat_model = gemini_decision.get("model", CHAT_MODEL)
+    else:
+        decision = _local_talk_fallback(agent_id, msg)
+        chat_engine = "fallback"
+        chat_model = None
+
     action = decision.get("action", "chat")
     task_text = decision.get("task") or msg
     allow_write = STATE.allow_write if req.allow_write is None else req.allow_write
@@ -1098,6 +1267,9 @@ async def talk_to_agent(agent_id: str, req: TalkRequest) -> Dict[str, Any]:
         "action": action,
         "voiceReply": decision["reply"],
         "project": project_obj,
+        "chatEngine": chat_engine,
+        "chatModel": chat_model,
+        "chatError": gemini_err,
         "mode": STATE.mode,
     }
 
@@ -1247,7 +1419,8 @@ def main() -> None:
 
     print(f"🚀 Wai Yan's Office Bridge running on http://{args.host}:{args.port}")
     print(f"   Mode: {STATE.mode.upper()} | Workspace: {STATE.workspace} | Write Tools: {STATE.allow_write}")
-    print(f"   Gemini Small-Talk & Builder: {'ENABLED' if (HAS_GENAI and os.environ.get('GEMINI_API_KEY')) else 'FALLBACK (set GEMINI_API_KEY)'}")
+    has_gemini_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    print(f"   Gemini Small-Talk & Builder: {'ENABLED (' + CHAT_MODEL + ')' if has_gemini_key else 'OFFLINE FALLBACK (set GEMINI_API_KEY or enter key in UI)'}")
     uvicorn.run(app, host=args.host, port=args.port)
 
 

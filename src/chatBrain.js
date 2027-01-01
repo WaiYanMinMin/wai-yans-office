@@ -199,24 +199,23 @@ export function generateLocalSmallTalk(agentId, rawText, { history = [], activeP
     return warm[agentId];
   }
 
-  // Natural conversational fallback — echoes topic warmly instead of starting a rigid task!
-  const shortTopic = text.replace(/[?!.]+$/, '').slice(0, 60);
+  // Honest offline fallback when no Gemini API key is connected yet
   const openReplies = {
     byte: [
-      `Haha, I hear you on "${shortTopic}"! Honestly I love chatting between coding sprints. What else is on your mind, Boss?`,
-      `That's a really fun thought, Boss! If you ever want me to turn an idea like that into a live localhost app, just say the word.`,
+      `Right now I'm running on scripted offline replies, Boss! Click "Connect Gemini" above and paste your Gemini API key so we can actually talk like real people!`,
+      `I'd love to have a real back-and-forth about that, Boss—connect your Gemini API key in the top-left pill and I'll switch to live Gemini!`,
     ],
     mochi: [
-      `Ooh, "${shortTopic}" actually gives me such cozy creative energy! Tell me more—or let me know if you want me to sketch mockups for anything!`,
-      `I totally get that, Wai Yan! It's so nice just hanging out and brainstorming with you.`,
+      `Ooh, I want to give you a real answer on that, Wai Yan! Connect your Gemini API key in the top-left button so I'm powered by live Gemini instead of offline scripts!`,
+      `Right now I'm only in offline demo mode—paste your Gemini API key in "Connect Gemini" above and we can chat about anything like real coworkers!`,
     ],
     pip: [
-      `An intriguing point about "${shortTopic}", Boss! One could analyze that over a whole pot of tea. What sparked that thought?`,
-      `Quite right, Wai Yan! I always enjoy our little desk-side conversations. Anything else you're curious about?`,
+      `A fascinating topic, Boss, though I am currently running in offline demo mode! Connect your Gemini API key in the top-left menu for genuine live conversation.`,
+      `I'd love to discuss that properly with live Gemini, Wai Yan—click "Connect Gemini" above to wake up my full brain!`,
     ],
     barnaby: [
-      `Big brain thoughts right there, Boss! Talking about "${shortTopic}" is top-tier office vibes. Whenever you want the whole squad to build a website or project, just tell me!`,
-      `Haha, totally with you on that, Wai Yan! That's why you're the Boss. Want to chat more or kick off a new project for the team?`,
+      `Hey Boss, I'm still in offline demo mode right now—click "Connect Gemini" in the top-left and paste your Gemini API key so we can actually talk like real people!`,
+      `Want real human-like conversation instead of demo scripts? Paste your Gemini API key in "Connect Gemini" above and the whole squad goes live!`,
     ],
   };
   return pick(openReplies[agentId] || openReplies.byte, turnCount);

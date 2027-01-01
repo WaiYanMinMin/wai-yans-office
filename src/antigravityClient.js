@@ -1,5 +1,6 @@
 import { getAgentById } from './agents.js';
 import { classifyIntent, generateLocalSmallTalk } from './chatBrain.js';
+import { callGeminiDirect, testGeminiKey } from './geminiDirect.js';
 import {
   buildInteractiveWebsite,
   buildResearchBrief,
@@ -8,17 +9,24 @@ import {
 } from './visualStudio.js';
 
 /**
- * Antigravity Client:
- * - Connects to local `server/antigravity_bridge.py` (REST + WebSocket) when running
- * - Supports natural small-talk conversation memory, autonomous Barnaby PM pipeline,
- *   Mochi's visual UI mockup pictures, and Byte's live localhost / interactive previews!
+ * Antigravity & Gemini Client:
+ * - Supports LIVE human-like Gemini chat either via:
+ *     (A) Direct Gemini API Key saved locally in the browser (works instantly, zero Python setup!)
+ *     (B) Local Python Bridge (`server/antigravity_bridge.py`) with Gemini + Antigravity SDK + real http://localhost:4101+ servers
+ * - Falls back cleanly to Offline Studio Mode only when no Gemini key/bridge is configured,
+ *   and always tells the UI exactly which AI engine answered (never hides Gemini errors!).
  */
 export class AntigravityClient {
   constructor(handlers = {}) {
     this.handlers = handlers;
     this.bridgeUrl = localStorage.getItem('agy_office_bridge_url') || 'http://127.0.0.1:8765';
     this.forceDemo = localStorage.getItem('agy_office_force_demo') === 'true';
+    this.bridgeAutoconnect = localStorage.getItem('agy_office_bridge_autoconnect') === 'true';
+    this.geminiApiKey = localStorage.getItem('agy_office_gemini_key') || '';
+    this.geminiModel = localStorage.getItem('agy_office_gemini_model') || 'gemini-2.5-flash';
+
     this.connected = false;
+    this.bridgeHasGemini = false;
     this.bridgeMode = 'demo'; // 'sdk' | 'cli' | 'gemini' | 'demo'
     this.workspace = '';
     this.ws = null;
@@ -27,6 +35,10 @@ export class AntigravityClient {
     this.activeProjectId = null;
     this.histories = new Map(); // agentId -> [{ role: 'user'|'model', text }]
     this.activeDemoTimers = new Map();
+  }
+
+  hasLiveGemini() {
+    return Boolean(!this.forceDemo && ((this.connected && this.bridgeHasGemini) || this.geminiApiKey.trim()));
   }
 
   getHistory(agentId) {
@@ -47,12 +59,10 @@ export class AntigravityClient {
 
   async connect(probeBridge = false) {
     this._disconnectWs();
-    if (this.forceDemo || !probeBridge) {
-      this._setStatus(
-        false,
-        'demo',
-        'Demo Mode — chat freely, run the full PM pipeline, or click Connect for Live Gemini + Localhost.'
-      );
+    const shouldProbe = !this.forceDemo && (probeBridge || this.bridgeAutoconnect);
+
+    if (!shouldProbe) {
+      this._emitStatus();
       return false;
     }
 
@@ -66,28 +76,113 @@ export class AntigravityClient {
       const info = await res.json();
       this.connected = true;
       this.bridgeMode = info.mode || 'gemini';
+      this.bridgeHasGemini = Boolean(info.hasGemini);
       this.workspace = info.workspace || '';
-      this._setStatus(true, this.bridgeMode, this.workspace);
+      localStorage.setItem('agy_office_bridge_autoconnect', 'true');
+      this.bridgeAutoconnect = true;
+
+      // If user also saved a Gemini API key in the browser and bridge doesn't have one yet, push it to the local bridge!
+      if (this.geminiApiKey.trim() && !this.bridgeHasGemini) {
+        await this._syncKeyToBridge();
+      }
+
+      this._emitStatus();
       this._connectWs();
       await this._syncBridgeData();
       return true;
     } catch {
       this.connected = false;
+      this.bridgeHasGemini = false;
       this.bridgeMode = 'demo';
-      this._setStatus(false, 'demo', 'Could not reach local bridge — staying in Demo Mode.');
+      if (probeBridge) {
+        // Explicit probe failed; don't spam console on future reloads until user connects again
+        localStorage.removeItem('agy_office_bridge_autoconnect');
+        this.bridgeAutoconnect = false;
+      }
+      this._emitStatus(probeBridge ? 'Could not reach local Python bridge — check that it is running.' : null);
       return false;
     }
   }
 
-  _setStatus(connected, mode, detail) {
-    this.connected = connected;
+  async _syncKeyToBridge() {
+    if (!this.connected || !this.geminiApiKey.trim()) return;
+    try {
+      const res = await fetch(`${this.bridgeUrl}/api/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gemini_api_key: this.geminiApiKey.trim(),
+          chat_model: this.geminiModel,
+        }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        this.bridgeHasGemini = Boolean(info.hasGemini);
+        this.bridgeMode = info.mode || this.bridgeMode;
+      }
+    } catch {
+      // ignore — browser direct Gemini still works
+    }
+  }
+
+  _emitStatus(overrideDetail = null) {
+    const hasGemini = this.hasLiveGemini();
+    let mode = 'demo';
+    let detail =
+      overrideDetail ||
+      'Offline Studio Mode — add your Gemini API key below (or connect the local bridge) so agents chat like real people!';
+
+    if (this.connected && !this.forceDemo) {
+      mode = this.bridgeMode;
+      detail = this.bridgeHasGemini
+        ? `Live Bridge + Gemini (${this.geminiModel}) on ${this.workspace || 'local workspace'}. Real AI chat & http://localhost:4101+ previews active!`
+        : hasGemini
+          ? `Live Bridge (${this.workspace || 'local workspace'}) + Direct Browser Gemini (${this.geminiModel}) active!`
+          : `Connected to local bridge (${this.workspace || 'local workspace'}), but GEMINI_API_KEY is not set on the bridge yet. Paste your Gemini key below for real AI chat!`;
+    } else if (hasGemini) {
+      mode = 'gemini_direct';
+      detail = `Live Gemini (${this.geminiModel}) active directly in your browser! Agents chat like real people & run the full PM pipeline.`;
+    }
+
     this.handlers.onConnectionChange?.({
-      connected,
+      connected: this.connected,
+      hasLiveGemini: hasGemini,
+      bridgeHasGemini: this.bridgeHasGemini,
       mode,
       detail,
       bridgeUrl: this.bridgeUrl,
+      geminiApiKey: this.geminiApiKey,
+      geminiModel: this.geminiModel,
       forceDemo: this.forceDemo,
     });
+  }
+
+  async saveGeminiKey(apiKey, model = 'gemini-2.5-flash') {
+    const cleaned = String(apiKey || '').trim();
+    this.geminiModel = model || 'gemini-2.5-flash';
+    localStorage.setItem('agy_office_gemini_model', this.geminiModel);
+
+    if (!cleaned) {
+      this.geminiApiKey = '';
+      localStorage.removeItem('agy_office_gemini_key');
+      this._emitStatus();
+      return { ok: true, cleared: true };
+    }
+
+    // Verify the key works right now with a real Gemini call!
+    const testResult = await testGeminiKey(cleaned, this.geminiModel);
+    this.geminiApiKey = cleaned;
+    this.geminiModel = testResult.model || this.geminiModel;
+    this.forceDemo = false;
+    localStorage.setItem('agy_office_gemini_key', this.geminiApiKey);
+    localStorage.setItem('agy_office_gemini_model', this.geminiModel);
+    localStorage.setItem('agy_office_force_demo', 'false');
+
+    if (this.connected) {
+      await this._syncKeyToBridge();
+    }
+    this._emitStatus();
+    return { ok: true, model: this.geminiModel, sampleReply: testResult.reply };
   }
 
   _disconnectWs() {
@@ -118,7 +213,9 @@ export class AntigravityClient {
         if (this.ws === ws) {
           this.ws = null;
           if (this.connected) {
-            this._setStatus(false, 'demo', 'Bridge disconnected — switched to Demo Mode.');
+            this.connected = false;
+            this.bridgeHasGemini = false;
+            this._emitStatus('Local bridge disconnected.');
           }
         }
       };
@@ -197,9 +294,33 @@ export class AntigravityClient {
     return this.connect(!this.forceDemo);
   }
 
+  async _dispatchTaskToBridge(agentId, action, taskText) {
+    if (!this.connected || this.forceDemo) return null;
+    try {
+      const res = await fetch(`${this.bridgeUrl}/api/agents/${agentId}/dispatch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, task: taskText }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.project) {
+          this.projects.set(data.project.id, data.project);
+          this.activeProjectId = data.project.id;
+          this.handlers.onProjectUpdated?.(data.project);
+        }
+        return data;
+      }
+    } catch {
+      // fall through
+    }
+    return null;
+  }
+
   /**
-   * Natural conversational entry point: supports small talk, questions,
-   * direct tasks, and Barnaby's autonomous multi-agent PM pipeline.
+   * Natural conversational entry point:
+   * Uses real Gemini (via Python bridge or direct browser key) for human-like conversation,
+   * and clearly reports which engine answered + any error instead of silently serving canned text.
    */
   async talk(agentId, rawMessage) {
     const agent = getAgentById(agentId);
@@ -209,6 +330,83 @@ export class AntigravityClient {
     const historyBefore = this.getHistory(agentId).map((h) => ({ role: h.role, text: h.text }));
     this._pushHistory(agentId, 'user', message);
 
+    // 1. If connected to Python bridge AND bridge has Gemini enabled, use bridge /talk directly!
+    if (this.connected && !this.forceDemo && this.bridgeHasGemini) {
+      try {
+        const res = await fetch(`${this.bridgeUrl}/api/agents/${agentId}/talk`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message, history: historyBefore }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.chatEngine === 'gemini' || !this.geminiApiKey.trim()) {
+            if (data.voiceReply) this._pushHistory(agentId, 'model', data.voiceReply);
+            if (data.project) {
+              this.projects.set(data.project.id, data.project);
+              this.activeProjectId = data.project.id;
+              this.handlers.onProjectUpdated?.(data.project);
+            }
+            return data;
+          }
+        }
+      } catch {
+        // Fall through to Direct Browser Gemini if configured
+      }
+    }
+
+    // 2. Direct Browser Gemini API (works standalone OR paired with local bridge for localhost builds!)
+    if (!this.forceDemo && this.geminiApiKey.trim()) {
+      try {
+        const ai = await callGeminiDirect({
+          apiKey: this.geminiApiKey,
+          preferredModel: this.geminiModel,
+          agentId,
+          message,
+          history: historyBefore,
+          activeProject: this.getActiveProject(),
+        });
+        this._pushHistory(agentId, 'model', ai.reply);
+
+        let project = null;
+        const action = ai.action;
+        const taskText = ai.task || message;
+
+        if (action === 'start_project' || (agent.isPM && action === 'start_task')) {
+          const dispatched = await this._dispatchTaskToBridge(agentId, 'start_project', taskText);
+          project = dispatched?.project || this._startDemoPmPipeline(taskText);
+        } else if (action === 'start_task') {
+          const dispatched = await this._dispatchTaskToBridge(agentId, 'start_task', taskText);
+          if (!dispatched) {
+            this._scheduleDemoSingleTask(agent, taskText);
+          }
+        }
+
+        return {
+          agentId,
+          action: action === 'start_task' && agent.isPM ? 'start_project' : action,
+          voiceReply: ai.reply,
+          project,
+          chatEngine: 'gemini',
+          chatModel: ai.model,
+          mode: this.connected ? this.bridgeMode : 'gemini_direct',
+        };
+      } catch (err) {
+        const errMsg = String(err?.message || 'Gemini request failed');
+        const fallbackNote = `Oops Boss, my Gemini connection hiccupped (${errMsg}). Check your API key in the top-left Connect Gemini menu!`;
+        this._pushHistory(agentId, 'model', fallbackNote);
+        return {
+          agentId,
+          action: 'chat',
+          voiceReply: fallbackNote,
+          chatEngine: 'error',
+          chatError: errMsg,
+          mode: 'error',
+        };
+      }
+    }
+
+    // 3. Connected to local bridge WITHOUT a Gemini key: let bridge handle tasks, or show bridge error if any
     if (this.connected && !this.forceDemo) {
       try {
         const res = await fetch(`${this.bridgeUrl}/api/agents/${agentId}/talk`, {
@@ -227,11 +425,11 @@ export class AntigravityClient {
           return data;
         }
       } catch {
-        // Fall back smoothly to local brain
+        // fall through
       }
     }
 
-    // Built-in Smart Demo Mode
+    // 4. Offline Studio Mode (no Gemini API key & no live bridge connected yet)
     const intent = classifyIntent(agentId, message);
 
     if (intent.action === 'chat') {
@@ -244,6 +442,7 @@ export class AntigravityClient {
         agentId,
         action: 'chat',
         voiceReply: reply,
+        chatEngine: 'offline',
         mode: 'demo',
       };
     }
@@ -258,11 +457,11 @@ export class AntigravityClient {
         action: 'start_project',
         voiceReply: reply,
         project,
+        chatEngine: 'offline',
         mode: 'demo',
       };
     }
 
-    // Direct work task to Byte, Mochi, or Pip
     const ack = agent.ackLines[Math.floor(Math.random() * agent.ackLines.length)];
     this._pushHistory(agentId, 'model', ack);
     this._scheduleDemoSingleTask(agent, intent.task || message);
@@ -270,11 +469,11 @@ export class AntigravityClient {
       agentId,
       action: 'start_task',
       voiceReply: ack,
+      chatEngine: 'offline',
       mode: 'demo',
     };
   }
 
-  // Backward-compatible alias used by quick demo triggers
   sendCommand(agentId, prompt) {
     return this.talk(agentId, prompt);
   }
@@ -310,10 +509,8 @@ export class AntigravityClient {
     this.activeProjectId = pid;
     this.handlers.onProjectUpdated?.(project);
 
-    // Barnaby coordinates!
     this.handlers.onAgentState?.('barnaby', 'coordinating', `PM: ${bp.brand}`, 25);
 
-    // Stage 1: Professor Pip researches
     this._clearAgentTimers('pip');
     const pipStarted = performance.now();
     this.handlers.onAgentState?.('pip', 'working', '🔎 Researching audience & UX...', 18);
@@ -345,13 +542,11 @@ export class AntigravityClient {
       });
       this._pushEmail(researchEmail);
 
-      // Barnaby announces handoff to Mochi!
       this.handlers.onPmAnnouncement?.(
         'barnaby',
         `Professor Pip wrapped up research for ${project.title}! Passing his findings over to Mochi to paint visual mockup pictures!`
       );
 
-      // Stage 2: Mochi automatically starts designing!
       this._runDemoMochiDesignStage(pid);
     }, 3300);
 
@@ -364,7 +559,7 @@ export class AntigravityClient {
 
     project.stage = 'design';
     this.handlers.onProjectUpdated?.(project);
-    this.handlers.onAgentState?.('barnaby', 'coordinating', `PM: Mochi designing...`, 55);
+    this.handlers.onAgentState?.('barnaby', 'coordinating', 'PM: Mochi designing...', 55);
 
     this._clearAgentTimers('mochi');
     const started = performance.now();
@@ -546,7 +741,7 @@ export class AntigravityClient {
       id: `mail-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       agentId,
       fromName: `${agent.name} (${agent.role})`,
-      backend: 'Built-in Studio Mode',
+      backend: this.hasLiveGemini() ? `Gemini (${this.geminiModel}) + Studio` : 'Offline Studio Mode',
       timestamp: timeStr,
       read: false,
       status: 'pending_review',
@@ -585,16 +780,13 @@ export class AntigravityClient {
       return;
     }
 
-    // Demo Mode review & autonomous pipeline handoff!
     if (action === 'approve') {
       this.handlers.onAgentState?.(email.agentId, 'celebrating', 'Woohoo! Approved! ★', 100);
 
-      // If Boss approved Mochi's UI design → automatically hand off to Byte!
       if (email.stage === 'design_approval') {
         if (email.projectId && this.projects.has(email.projectId)) {
           this._runDemoByteDevStage(email.projectId);
         } else {
-          // Even standalone Mochi design approval can smoothly spin up Byte!
           const pid = `proj-${Date.now().toString(36)}`;
           const bp = inferProjectBlueprint(email.prompt);
           const proj = {
@@ -615,7 +807,6 @@ export class AntigravityClient {
         this.handlers.onAgentState?.('barnaby', 'celebrating', 'Project Shipped! 🚀', 100);
       }
     } else {
-      // Revision requested
       if (email.stage === 'design_approval' && email.projectId && this.projects.has(email.projectId)) {
         this._runDemoMochiDesignStage(email.projectId, feedback || 'Make it even fresher');
       } else if (email.stage === 'dev_delivery' && email.projectId && this.projects.has(email.projectId)) {

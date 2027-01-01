@@ -79,6 +79,7 @@ const dockDot = document.getElementById('dock-dot');
 const dockName = document.getElementById('dock-name');
 const dockRole = document.getElementById('dock-role');
 const dockStatus = document.getElementById('dock-status');
+const dockAiPill = document.getElementById('dock-ai-pill');
 const dockChatLog = document.getElementById('dock-chat-log');
 const quickPromptsEl = document.getElementById('quick-prompts');
 const commandForm = document.getElementById('command-form');
@@ -107,6 +108,11 @@ const settingsDialog = document.getElementById('settings-dialog');
 const settingsStatusBanner = document.getElementById('settings-status-banner');
 const settingsModeTitle = document.getElementById('settings-mode-title');
 const settingsModeDesc = document.getElementById('settings-mode-desc');
+const geminiKeyForm = document.getElementById('gemini-key-form');
+const inputGeminiKey = document.getElementById('input-gemini-key');
+const selectGeminiModel = document.getElementById('select-gemini-model');
+const btnSaveGemini = document.getElementById('btn-save-gemini');
+const geminiKeyFeedback = document.getElementById('gemini-key-feedback');
 const settingsForm = document.getElementById('settings-form');
 const inputBridgeUrl = document.getElementById('input-bridge-url');
 const chkForceDemo = document.getElementById('chk-force-demo');
@@ -255,32 +261,54 @@ const office = new OfficeScene(viewport, {
 
 // Initialize Antigravity & PM Pipeline Client
 const agyClient = new AntigravityClient({
-  onConnectionChange({ connected, mode, detail, bridgeUrl, forceDemo }) {
+  onConnectionChange({ connected, hasLiveGemini, mode, detail, bridgeUrl, geminiApiKey, geminiModel, forceDemo }) {
     inputBridgeUrl.value = bridgeUrl;
+    if (inputGeminiKey && document.activeElement !== inputGeminiKey) {
+      inputGeminiKey.value = geminiApiKey || '';
+    }
+    if (selectGeminiModel && geminiModel) {
+      selectGeminiModel.value = geminiModel;
+    }
     chkForceDemo.checked = forceDemo;
 
-    if (connected) {
+    if (hasLiveGemini || connected) {
       btnConnection.classList.remove('status-demo');
       btnConnection.classList.add('status-live');
       const label =
-        mode === 'sdk'
-          ? 'Antigravity SDK'
-          : mode === 'cli'
-            ? 'Antigravity CLI'
-            : mode === 'gemini'
-              ? 'Live Gemini + Localhost'
-              : 'Live Bridge';
+        connected && hasLiveGemini
+          ? 'Live Gemini + Localhost'
+          : hasLiveGemini
+            ? `Live Gemini (${geminiModel || '2.5 Flash'})`
+            : mode === 'sdk'
+              ? 'Antigravity SDK'
+              : mode === 'cli'
+                ? 'Antigravity CLI'
+                : 'Bridge Connected (No Gemini Key)';
       connectionLabel.textContent = label;
       settingsStatusBanner.classList.add('is-live');
       settingsModeTitle.textContent = `Connected: ${label}`;
-      settingsModeDesc.textContent = `Workspace: ${detail || 'Active folder'}. Agents chat via Gemini and Byte launches real http://localhost:4101+ sites!`;
+      settingsModeDesc.textContent = detail;
     } else {
       btnConnection.classList.add('status-demo');
       btnConnection.classList.remove('status-live');
-      connectionLabel.textContent = 'Studio Mode';
+      connectionLabel.textContent = 'Connect Gemini';
       settingsStatusBanner.classList.remove('is-live');
-      settingsModeTitle.textContent = 'Built-in Studio Mode';
+      settingsModeTitle.textContent = 'Offline Studio Mode (Scripted Replies)';
       settingsModeDesc.textContent = detail;
+    }
+
+    if (dockAiPill) {
+      if (hasLiveGemini) {
+        dockAiPill.classList.remove('is-offline');
+        dockAiPill.classList.add('is-live');
+        dockAiPill.textContent = `✨ Live Gemini`;
+        dockAiPill.title = `Powered by real ${geminiModel || 'gemini-2.5-flash'} — click for settings`;
+      } else {
+        dockAiPill.classList.remove('is-live');
+        dockAiPill.classList.add('is-offline');
+        dockAiPill.textContent = '⚠️ Offline • Connect Gemini';
+        dockAiPill.title = 'Click to paste your Gemini API key for real human-like conversation';
+      }
     }
   },
   onAgentState(agentId, state, statusText, progress) {
@@ -460,12 +488,16 @@ async function submitMessageToAgent(agentId, rawText) {
 
   const reply = response.voiceReply || 'Got it, Boss!';
 
-  if (response.action === 'start_project') {
+  if (response.chatError && response.chatEngine !== 'gemini') {
+    dockStatus.textContent = `Gemini error: ${response.chatError}`;
+  } else if (response.action === 'start_project') {
     dockStatus.textContent = 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte localhost!';
   } else if (response.action === 'start_task') {
     dockStatus.textContent = 'On it! Walk back to your office desk and listen for the Boss Mail ding!';
+  } else if (response.chatEngine === 'gemini') {
+    dockStatus.textContent = `Live reply via ${response.chatModel || 'Gemini'} — keep chatting!`;
   } else {
-    dockStatus.textContent = 'Chatting — keep talking or ask for a task anytime!';
+    dockStatus.textContent = 'Offline demo reply — click "Connect Gemini" above for real human-like AI chat!';
   }
 
   setTimeout(() => {
@@ -925,6 +957,39 @@ function toggleCinemaMode(force = null) {
 }
 btnCinema.addEventListener('click', () => toggleCinemaMode(true));
 btnExitCinema.addEventListener('click', () => toggleCinemaMode(false));
+
+dockAiPill?.addEventListener('click', () => {
+  settingsDialog.showModal();
+  setTimeout(() => inputGeminiKey?.focus(), 60);
+});
+
+// Direct Browser Gemini Key Test & Save
+geminiKeyForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const key = inputGeminiKey.value.trim();
+  const model = selectGeminiModel?.value || 'gemini-2.5-flash';
+
+  geminiKeyFeedback.hidden = false;
+  geminiKeyFeedback.className = 'key-feedback';
+  geminiKeyFeedback.textContent = key ? 'Testing Gemini API key...' : 'Clearing saved Gemini key...';
+  btnSaveGemini.disabled = true;
+
+  try {
+    const res = await agyClient.saveGeminiKey(key, model);
+    if (res.cleared) {
+      geminiKeyFeedback.className = 'key-feedback is-ok';
+      geminiKeyFeedback.textContent = 'Cleared saved Gemini key. Switched to Offline Studio Mode.';
+    } else {
+      geminiKeyFeedback.className = 'key-feedback is-ok';
+      geminiKeyFeedback.textContent = `✓ Live Gemini connected (${res.model})! Barnaby says: "${res.sampleReply}"`;
+    }
+  } catch (err) {
+    geminiKeyFeedback.className = 'key-feedback is-err';
+    geminiKeyFeedback.textContent = `✗ Could not connect to Gemini: ${err?.message || err}`;
+  } finally {
+    btnSaveGemini.disabled = false;
+  }
+});
 
 // Settings Form & Quick Helpers
 settingsForm.addEventListener('submit', async (e) => {
