@@ -290,10 +290,17 @@
             autocomplete="off"
             hidden
           />
+          <div class="field-row">
+            <select id="select-voice-mode" class="model-select" style="flex: 1;" aria-label="Agent voice engine">
+              <option value="gemini" selected>🎙️ Gemini Natural AI Voice (Studio Human Voices)</option>
+              <option value="browser">⚡ Browser Natural Voice (Instant Offline)</option>
+            </select>
+            <button id="btn-test-voice" type="button" class="btn-chip" title="Hear a sample of Barnaby's natural voice">🔊 Test Voice</button>
+          </div>
           <div id="gemini-key-feedback" class="key-feedback" hidden></div>
           <p class="setup-note">
             Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
-            Click <strong>↻ Load My Models</strong> to populate every model available on your account.
+            Click <strong>↻ Load My Models</strong> to load all models on your account. With a Gemini key connected, every agent speaks with a unique natural Gemini studio voice!
           </p>
         </form>
 

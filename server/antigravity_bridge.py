@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import random
 import re
 import shutil
+import struct
 import sys
 import time
 import urllib.error
@@ -37,7 +39,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 # Ensure sibling module imports work whether launched from repo root or server/
@@ -1514,6 +1516,136 @@ async def review_email(email_id: str, req: EmailReviewRequest) -> Dict[str, Any]
 
     asyncio.create_task(_run_single_agent_job(agent_id, target["prompt"], STATE.allow_write, feedback=feedback))
     return {"ok": True, "status": "revision_requested"}
+
+
+class TtsRequest(BaseModel):
+    text: str
+    voice: str = "Puck"
+    style: str = "warm, natural, friendly conversational tone"
+
+
+def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
+    byte_rate = sample_rate * channels * 2
+    block_align = channels * 2
+    data_size = len(pcm_bytes)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        16,
+        b"data",
+        data_size,
+    )
+    return header + pcm_bytes
+
+
+def _synthesize_gemini_tts_sync(text: str, voice: str, style: str) -> Optional[bytes]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    # 1. Try Gemini 3.8 Flash-Lite TTS & 3.8 Flash TTS via v1beta/interactions (returns ready WAV)
+    for model_id in ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"):
+        try:
+            payload = {
+                "model": model_id,
+                "input": [
+                    {
+                        "type": "user_input",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": text,
+                                "annotations": [{"type": "speech_metadata", "style": style}],
+                            }
+                        ],
+                    }
+                ],
+                "response_format": {"type": "audio"},
+                "generation_config": {"speech_config": [{"voice": voice}]},
+            }
+            req = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            b64 = (data.get("output_audio") or {}).get("data") or ""
+            if not b64:
+                for step in reversed(data.get("steps") or []):
+                    if step.get("type") == "model_output":
+                        for item in step.get("content") or []:
+                            if item.get("type") == "audio" and item.get("data"):
+                                b64 = item["data"]
+                                break
+                    if b64:
+                        break
+            if b64:
+                raw = base64.b64decode(b64)
+                return raw if raw[:4] == b"RIFF" else _pcm16_to_wav(raw, 24000)
+        except Exception:
+            continue
+
+    # 2. Fallback to gemini-2.5-flash-preview-tts via generateContent
+    try:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash-preview-tts:generateContent?key={urllib.parse.quote(api_key)}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": f"Speak naturally in a {style}: {text}"}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+        for part in parts:
+            inline = part.get("inlineData") or {}
+            if inline.get("data"):
+                raw = base64.b64decode(inline["data"])
+                mime = str(inline.get("mimeType") or "").lower()
+                if "wav" in mime:
+                    return raw
+                rate_m = re.search(r"rate=(\d+)", mime)
+                rate = int(rate_m.group(1)) if rate_m else 24000
+                return _pcm16_to_wav(raw, rate)
+    except Exception:
+        pass
+
+    return None
+
+
+@app.post("/api/tts")
+async def synthesize_tts(req: TtsRequest) -> Response:
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text is required")
+    wav_bytes = await asyncio.to_thread(_synthesize_gemini_tts_sync, text[:1200], req.voice or "Puck", req.style or "")
+    if not wav_bytes:
+        raise HTTPException(status_code=503, detail="Gemini TTS unavailable on this bridge")
+    return Response(content=wav_bytes, media_type="audio/wav")
 
 
 @app.websocket("/ws")

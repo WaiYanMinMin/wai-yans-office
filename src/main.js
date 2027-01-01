@@ -113,6 +113,8 @@ const inputGeminiKey = document.getElementById('input-gemini-key');
 const selectGeminiModel = document.getElementById('select-gemini-model');
 const btnFetchModels = document.getElementById('btn-fetch-models');
 const inputCustomModel = document.getElementById('input-custom-model');
+const selectVoiceMode = document.getElementById('select-voice-mode');
+const btnTestVoice = document.getElementById('btn-test-voice');
 const btnSaveGemini = document.getElementById('btn-save-gemini');
 const geminiKeyFeedback = document.getElementById('gemini-key-feedback');
 const settingsForm = document.getElementById('settings-form');
@@ -263,11 +265,19 @@ const office = new OfficeScene(viewport, {
 
 // Initialize Antigravity & PM Pipeline Client
 const agyClient = new AntigravityClient({
-  onConnectionChange({ connected, hasLiveGemini, mode, detail, bridgeUrl, geminiApiKey, geminiModel, forceDemo }) {
+  onConnectionChange({ connected, hasLiveGemini, bridgeHasGemini, mode, detail, bridgeUrl, geminiApiKey, geminiModel, forceDemo }) {
     inputBridgeUrl.value = bridgeUrl;
     if (inputGeminiKey && document.activeElement !== inputGeminiKey) {
       inputGeminiKey.value = geminiApiKey || '';
     }
+    if (selectVoiceMode) {
+      selectVoiceMode.value = voiceEngine.getVoiceMode();
+    }
+    voiceEngine.configure({
+      geminiApiKey: forceDemo ? '' : geminiApiKey || '',
+      bridgeUrl: connected && !forceDemo ? bridgeUrl : '',
+      bridgeHasGemini: Boolean(connected && !forceDemo && bridgeHasGemini),
+    });
     if (selectGeminiModel && geminiModel) {
       const hasOption = Array.from(selectGeminiModel.options).some((opt) => opt.value === geminiModel);
       if (hasOption) {
@@ -1004,6 +1014,38 @@ selectGeminiModel?.addEventListener('change', () => {
     inputCustomModel.hidden = !isCustom;
     if (isCustom) inputCustomModel.focus();
   }
+});
+
+if (selectVoiceMode) {
+  selectVoiceMode.value = voiceEngine.getVoiceMode();
+  selectVoiceMode.addEventListener('change', () => {
+    voiceEngine.configure({ voiceMode: selectVoiceMode.value });
+  });
+}
+
+btnTestVoice?.addEventListener('click', () => {
+  const keyDraft = inputGeminiKey?.value?.trim();
+  if (keyDraft) {
+    voiceEngine.configure({ geminiApiKey: keyDraft, voiceMode: selectVoiceMode?.value || 'gemini' });
+  }
+  const sampleAgent = getAgentById('barnaby');
+  const prevLabel = btnTestVoice.textContent;
+  btnTestVoice.textContent = '🔊 Speaking...';
+  btnTestVoice.disabled = true;
+  voiceEngine.speak(
+    "Hey Boss! Sounds way more human now, right? Ready whenever you want to kick off our next big build!",
+    sampleAgent.voice,
+    {
+      onEnd: () => {
+        btnTestVoice.textContent = prevLabel;
+        btnTestVoice.disabled = false;
+      },
+    }
+  );
+  setTimeout(() => {
+    btnTestVoice.textContent = prevLabel;
+    btnTestVoice.disabled = false;
+  }, 9000);
 });
 
 btnFetchModels?.addEventListener('click', async () => {
