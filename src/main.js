@@ -111,6 +111,8 @@ const settingsModeDesc = document.getElementById('settings-mode-desc');
 const geminiKeyForm = document.getElementById('gemini-key-form');
 const inputGeminiKey = document.getElementById('input-gemini-key');
 const selectGeminiModel = document.getElementById('select-gemini-model');
+const btnFetchModels = document.getElementById('btn-fetch-models');
+const inputCustomModel = document.getElementById('input-custom-model');
 const btnSaveGemini = document.getElementById('btn-save-gemini');
 const geminiKeyFeedback = document.getElementById('gemini-key-feedback');
 const settingsForm = document.getElementById('settings-form');
@@ -267,7 +269,17 @@ const agyClient = new AntigravityClient({
       inputGeminiKey.value = geminiApiKey || '';
     }
     if (selectGeminiModel && geminiModel) {
-      selectGeminiModel.value = geminiModel;
+      const hasOption = Array.from(selectGeminiModel.options).some((opt) => opt.value === geminiModel);
+      if (hasOption) {
+        selectGeminiModel.value = geminiModel;
+        if (inputCustomModel) inputCustomModel.hidden = true;
+      } else {
+        selectGeminiModel.value = '__custom__';
+        if (inputCustomModel) {
+          inputCustomModel.hidden = false;
+          inputCustomModel.value = geminiModel;
+        }
+      }
     }
     chkForceDemo.checked = forceDemo;
 
@@ -964,15 +976,71 @@ dockAiPill?.addEventListener('click', () => {
   setTimeout(() => inputGeminiKey?.focus(), 60);
 });
 
+function getSelectedGeminiModel() {
+  if (selectGeminiModel?.value === '__custom__') {
+    return (inputCustomModel?.value || '').trim() || 'gemini-helium';
+  }
+  return selectGeminiModel?.value || 'gemini-helium';
+}
+
+selectGeminiModel?.addEventListener('change', () => {
+  const isCustom = selectGeminiModel.value === '__custom__';
+  if (inputCustomModel) {
+    inputCustomModel.hidden = !isCustom;
+    if (isCustom) inputCustomModel.focus();
+  }
+});
+
+btnFetchModels?.addEventListener('click', async () => {
+  const key = inputGeminiKey.value.trim() || agyClient.geminiApiKey;
+  geminiKeyFeedback.hidden = false;
+  geminiKeyFeedback.className = 'key-feedback';
+  geminiKeyFeedback.textContent = 'Fetching all Gemini models enabled on your API key...';
+  btnFetchModels.disabled = true;
+
+  try {
+    const models = await agyClient.fetchAvailableModels(key);
+    if (!models.length) {
+      geminiKeyFeedback.className = 'key-feedback is-err';
+      geminiKeyFeedback.textContent = 'No generative Gemini models were returned for this key.';
+      return;
+    }
+    const prev = getSelectedGeminiModel();
+    selectGeminiModel.innerHTML = '';
+    models.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      selectGeminiModel.appendChild(opt);
+    });
+    const customOpt = document.createElement('option');
+    customOpt.value = '__custom__';
+    customOpt.textContent = 'Custom model ID...';
+    selectGeminiModel.appendChild(customOpt);
+
+    if (models.some((m) => m.id === prev)) {
+      selectGeminiModel.value = prev;
+    }
+    if (inputCustomModel) inputCustomModel.hidden = true;
+    geminiKeyFeedback.className = 'key-feedback is-ok';
+    geminiKeyFeedback.textContent = `✓ Loaded ${models.length} Gemini models from your account! Pick any model and click Test & Save.`;
+  } catch (err) {
+    geminiKeyFeedback.className = 'key-feedback is-err';
+    geminiKeyFeedback.textContent = `✗ Could not load models: ${err?.message || err}`;
+  } finally {
+    btnFetchModels.disabled = false;
+  }
+});
+
 // Direct Browser Gemini Key Test & Save
 geminiKeyForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const key = inputGeminiKey.value.trim();
-  const model = selectGeminiModel?.value || 'gemini-2.5-flash';
+  const model = getSelectedGeminiModel();
 
   geminiKeyFeedback.hidden = false;
   geminiKeyFeedback.className = 'key-feedback';
-  geminiKeyFeedback.textContent = key ? 'Testing Gemini API key...' : 'Clearing saved Gemini key...';
+  geminiKeyFeedback.textContent = key ? `Testing ${model}...` : 'Clearing saved Gemini key...';
   btnSaveGemini.disabled = true;
 
   try {
@@ -982,7 +1050,8 @@ geminiKeyForm?.addEventListener('submit', async (e) => {
       geminiKeyFeedback.textContent = 'Cleared saved Gemini key. Switched to Offline Studio Mode.';
     } else {
       geminiKeyFeedback.className = 'key-feedback is-ok';
-      geminiKeyFeedback.textContent = `✓ Live Gemini connected (${res.model})! Barnaby says: "${res.sampleReply}"`;
+      const note = res.fallbackReason ? ` (Note: ${model} wasn't enabled on this key, so switched to ${res.model})` : '';
+      geminiKeyFeedback.textContent = `✓ Connected using ${res.model}!${note} Barnaby says: "${res.sampleReply}"`;
     }
   } catch (err) {
     geminiKeyFeedback.className = 'key-feedback is-err';

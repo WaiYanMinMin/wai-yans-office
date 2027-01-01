@@ -1,6 +1,6 @@
 import { getAgentById } from './agents.js';
 import { classifyIntent, generateLocalSmallTalk } from './chatBrain.js';
-import { callGeminiDirect, testGeminiKey } from './geminiDirect.js';
+import { callGeminiDirect, listAvailableGeminiModels, testGeminiKey } from './geminiDirect.js';
 import {
   buildInteractiveWebsite,
   buildResearchBrief,
@@ -23,7 +23,7 @@ export class AntigravityClient {
     this.forceDemo = localStorage.getItem('agy_office_force_demo') === 'true';
     this.bridgeAutoconnect = localStorage.getItem('agy_office_bridge_autoconnect') === 'true';
     this.geminiApiKey = localStorage.getItem('agy_office_gemini_key') || '';
-    this.geminiModel = localStorage.getItem('agy_office_gemini_model') || 'gemini-2.5-flash';
+    this.geminiModel = localStorage.getItem('agy_office_gemini_model') || 'gemini-helium';
 
     this.connected = false;
     this.bridgeHasGemini = false;
@@ -81,8 +81,7 @@ export class AntigravityClient {
       localStorage.setItem('agy_office_bridge_autoconnect', 'true');
       this.bridgeAutoconnect = true;
 
-      // If user also saved a Gemini API key in the browser and bridge doesn't have one yet, push it to the local bridge!
-      if (this.geminiApiKey.trim() && !this.bridgeHasGemini) {
+      if (this.geminiApiKey.trim()) {
         await this._syncKeyToBridge();
       }
 
@@ -95,7 +94,6 @@ export class AntigravityClient {
       this.bridgeHasGemini = false;
       this.bridgeMode = 'demo';
       if (probeBridge) {
-        // Explicit probe failed; don't spam console on future reloads until user connects again
         localStorage.removeItem('agy_office_bridge_autoconnect');
         this.bridgeAutoconnect = false;
       }
@@ -105,13 +103,13 @@ export class AntigravityClient {
   }
 
   async _syncKeyToBridge() {
-    if (!this.connected || !this.geminiApiKey.trim()) return;
+    if (!this.connected) return;
     try {
       const res = await fetch(`${this.bridgeUrl}/api/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          gemini_api_key: this.geminiApiKey.trim(),
+          gemini_api_key: this.geminiApiKey.trim() || undefined,
           chat_model: this.geminiModel,
         }),
       });
@@ -157,9 +155,16 @@ export class AntigravityClient {
     });
   }
 
-  async saveGeminiKey(apiKey, model = 'gemini-2.5-flash') {
+  async fetchAvailableModels(apiKeyOverride = '') {
+    const key = (apiKeyOverride || this.geminiApiKey).trim();
+    if (!key) throw new Error('Enter your Gemini API key first to load your available models.');
+    return listAvailableGeminiModels(key);
+  }
+
+  async saveGeminiKey(apiKey, model = 'gemini-helium') {
     const cleaned = String(apiKey || '').trim();
-    this.geminiModel = model || 'gemini-2.5-flash';
+    const chosenModel = String(model || 'gemini-helium').trim() || 'gemini-helium';
+    this.geminiModel = chosenModel;
     localStorage.setItem('agy_office_gemini_model', this.geminiModel);
 
     if (!cleaned) {
@@ -169,10 +174,9 @@ export class AntigravityClient {
       return { ok: true, cleared: true };
     }
 
-    // Verify the key works right now with a real Gemini call!
-    const testResult = await testGeminiKey(cleaned, this.geminiModel);
+    const testResult = await testGeminiKey(cleaned, chosenModel);
     this.geminiApiKey = cleaned;
-    this.geminiModel = testResult.model || this.geminiModel;
+    this.geminiModel = testResult.model || chosenModel;
     this.forceDemo = false;
     localStorage.setItem('agy_office_gemini_key', this.geminiApiKey);
     localStorage.setItem('agy_office_gemini_model', this.geminiModel);
@@ -182,7 +186,12 @@ export class AntigravityClient {
       await this._syncKeyToBridge();
     }
     this._emitStatus();
-    return { ok: true, model: this.geminiModel, sampleReply: testResult.reply };
+    return {
+      ok: true,
+      model: this.geminiModel,
+      sampleReply: testResult.reply,
+      fallbackReason: testResult.fallbackReason || '',
+    };
   }
 
   _disconnectWs() {

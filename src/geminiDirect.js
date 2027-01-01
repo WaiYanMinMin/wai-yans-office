@@ -1,35 +1,44 @@
 /**
  * Direct Browser Gemini REST Client for Wai Yan's Office.
  *
- * Calls Google's Generative Language API directly from the user's browser using
- * their own locally stored Gemini API key so agents talk like real people even
- * without running a separate Python server.
+ * Supports the latest Gemini 4 / Helium / 3.8 / 2.5 models (including thinking models),
+ * live model discovery via the user's own API key, and natural human-like conversation.
  */
 
 import { getAgentById } from './agents.js';
 
-const MODEL_FALLBACKS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+export const CURATED_MODELS = [
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Strongest Reasoning)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Frontier + Fast)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (Recommended Default)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Fast)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra Fast)' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+];
+
+const MODEL_FALLBACKS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 
 const PERSONALITIES = {
   byte: [
     "You are Byte, a real, grounded, witty full-stack developer working at Wai Yan's Office.",
-    "You wear a yellow beanie and glasses, love clean code, espresso, mechanical keyboards, and side projects.",
-    "Talk like a real friend and teammate: warm, genuine, relaxed, and curious about what Wai Yan says.",
+    'You wear a yellow beanie and glasses, love clean code, espresso, mechanical keyboards, and side projects.',
+    'Talk like a real friend and teammate: warm, genuine, relaxed, and curious about what Wai Yan says.',
   ].join(' '),
   mochi: [
     "You are Mochi, a warm, observant, creative UI/UX designer working at Wai Yan's Office.",
-    "You have a great eye for aesthetics, love cozy cafes, matcha, design gossip, and your cat Pixel.",
-    "Talk like a real human coworker: expressive, thoughtful, playful, and genuinely engaged in the conversation.",
+    'You have a great eye for aesthetics, love cozy cafes, matcha, design gossip, and your cat Pixel.',
+    'Talk like a real human coworker: expressive, thoughtful, playful, and genuinely engaged in the conversation.',
   ].join(' '),
   pip: [
     "You are Professor Pip, a sharp, charming, subtly witty researcher and QA analyst at Wai Yan's Office.",
-    "You enjoy tea, interesting facts, solving mysteries, and having thoughtful conversations.",
-    "Speak naturally like an articulate, friendly colleague—never cartoonish or repetitive.",
+    'You enjoy tea, interesting facts, solving mysteries, and having thoughtful conversations.',
+    'Speak naturally like an articulate, friendly colleague—never cartoonish or repetitive.',
   ].join(' '),
   barnaby: [
     "You are Barnaby, the newly promoted Project Manager at Wai Yan's Office.",
-    "You used to be the office slacker sipping brown sugar boba in sunglasses, and now you run the team pipeline (Pip -> Mochi -> Byte) surprisingly well.",
-    "Talk like a laid-back, charismatic, genuinely funny friend—down-to-earth, attentive, and natural.",
+    'You used to be the office slacker sipping brown sugar boba in sunglasses, and now you run the team pipeline (Pip -> Mochi -> Byte) surprisingly well.',
+    'Talk like a laid-back, charismatic, genuinely funny friend—down-to-earth, attentive, and natural.',
   ].join(' '),
 };
 
@@ -76,7 +85,6 @@ function parseJsonReply(rawText) {
   try {
     return JSON.parse(cleaned);
   } catch {
-    // Try extracting the first JSON object if Gemini wrapped it with text
     const match = cleaned.match(/\{[\s\S]*\}/);
     if (match) {
       try {
@@ -85,7 +93,6 @@ function parseJsonReply(rawText) {
         // fall through
       }
     }
-    // If Gemini replied with plain natural text, still use it as a real chat reply!
     if (cleaned.length > 0 && !cleaned.startsWith('{')) {
       return { reply: cleaned, action: 'chat', task: '' };
     }
@@ -93,7 +100,38 @@ function parseJsonReply(rawText) {
   }
 }
 
-export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-flash', agentId, message, history = [], activeProject = null }) {
+/**
+ * Fetches all Gemini models available on the user's API key that support generateContent.
+ */
+export async function listAvailableGeminiModels(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) return [];
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  }
+  const models = (data.models || [])
+    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+    .map((m) => ({
+      id: String(m.name || '').replace(/^models\//, ''),
+      label: m.displayName ? `${m.displayName} (${String(m.name || '').replace(/^models\//, '')})` : String(m.name || '').replace(/^models\//, ''),
+    }))
+    .filter((m) => /^gemini/i.test(m.id) && !/embedding|tts|transcribe|imagen|veo|live/i.test(m.id));
+  return models;
+}
+
+export async function callGeminiDirect({
+  apiKey,
+  preferredModel = 'gemini-helium',
+  agentId,
+  message,
+  history = [],
+  activeProject = null,
+  allowFallback = true,
+}) {
   const key = String(apiKey || '').trim();
   if (!key) {
     throw new Error('No Gemini API key configured.');
@@ -110,7 +148,9 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
   }
   contents.push({ role: 'user', parts: [{ text: message }] });
 
-  const modelsToTry = [preferredModel, ...MODEL_FALLBACKS.filter((m) => m !== preferredModel)];
+  const modelsToTry = allowFallback
+    ? [preferredModel, ...MODEL_FALLBACKS.filter((m) => m !== preferredModel)]
+    : [preferredModel];
   let lastError = null;
 
   for (const model of modelsToTry) {
@@ -125,8 +165,9 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
           },
           contents,
           generationConfig: {
-            temperature: 0.92,
-            maxOutputTokens: 320,
+            temperature: 0.9,
+            // Generous budget so thinking models (Gemini 4 Carbon/Neon, Helium, 2.5 Pro) never truncate!
+            maxOutputTokens: 4096,
             responseMimeType: 'application/json',
           },
         }),
@@ -135,7 +176,6 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = data?.error?.message || `HTTP ${res.status}`;
-        // Don't retry other models on invalid API key / auth failure
         if (res.status === 400 && /api key/i.test(msg)) {
           throw new Error(`Invalid Gemini API key: ${msg}`);
         }
@@ -146,7 +186,10 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
         continue;
       }
 
-      const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+      // Skip internal thought parts (if returned) and read the actual answer text
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const nonThought = parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
+      const text = nonThought || parts.map((p) => p.text || '').join('');
       const parsed = parseJsonReply(text);
       if (parsed && parsed.reply) {
         const action = ['chat', 'start_task', 'start_project'].includes(parsed.action) ? parsed.action : 'chat';
@@ -157,7 +200,7 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
           model,
         };
       }
-      lastError = new Error(`${model}: Empty response`);
+      lastError = new Error(`${model}: Empty or unparseable response`);
     } catch (err) {
       lastError = err;
       if (/Invalid Gemini API key|auth error/i.test(String(err?.message || ''))) {
@@ -169,13 +212,27 @@ export async function callGeminiDirect({ apiKey, preferredModel = 'gemini-2.5-fl
   throw lastError || new Error('Could not reach Gemini API.');
 }
 
-export async function testGeminiKey(apiKey, preferredModel = 'gemini-2.5-flash') {
-  const result = await callGeminiDirect({
-    apiKey,
-    preferredModel,
-    agentId: 'barnaby',
-    message: 'Hey! Quick mic check—can you hear me?',
-    history: [],
-  });
-  return result;
+export async function testGeminiKey(apiKey, preferredModel = 'gemini-helium') {
+  // First try the user's exact selected model without silent fallback so they know if it's available
+  try {
+    return await callGeminiDirect({
+      apiKey,
+      preferredModel,
+      agentId: 'barnaby',
+      message: 'Hey! Quick mic check—can you hear me?',
+      history: [],
+      allowFallback: false,
+    });
+  } catch (err) {
+    // If only the chosen model isn't enabled on their tier, fall back to find one that works and report it!
+    const fallback = await callGeminiDirect({
+      apiKey,
+      preferredModel,
+      agentId: 'barnaby',
+      message: 'Hey! Quick mic check—can you hear me?',
+      history: [],
+      allowFallback: true,
+    });
+    return { ...fallback, fallbackReason: err?.message || '' };
+  }
 }

@@ -356,7 +356,7 @@ def _call_gemini_rest_sync(
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
     )
-    gen_cfg: Dict[str, Any] = {"temperature": temperature}
+    gen_cfg: Dict[str, Any] = {"temperature": temperature, "maxOutputTokens": 4096}
     if json_mode:
         gen_cfg["responseMimeType"] = "application/json"
     body = {
@@ -371,7 +371,7 @@ def _call_gemini_rest_sync(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=45) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
@@ -385,7 +385,8 @@ def _call_gemini_rest_sync(
     if not candidates:
         raise RuntimeError("Empty Gemini response (no candidates)")
     parts = candidates[0].get("content", {}).get("parts") or []
-    return "".join(str(p.get("text", "")) for p in parts).strip()
+    non_thought = "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
+    return non_thought or "".join(str(p.get("text", "")) for p in parts).strip()
 
 
 async def _gemini_talk(
