@@ -772,6 +772,115 @@ async def _gemini_json_call(
     return None, None
 
 
+async def _gemini_text_call(system_instruction: str, user_prompt: str, max_tokens: int = 32768) -> Tuple[Optional[str], Optional[str]]:
+    """Call Gemini REST API returning raw text (ideal for full HTML documents without JSON escaping)."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, None
+    models = [CHAT_MODEL] + [m for m in FALLBACK_MODELS if m != CHAT_MODEL]
+    for model in models:
+        try:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(api_key)}"
+            )
+            body = {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.75,
+                    "maxOutputTokens": max_tokens,
+                },
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            def _do() -> Dict[str, Any]:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            payload = await asyncio.to_thread(_do)
+            parts = (payload.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+            non_thought = "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
+            raw = non_thought or "".join(str(p.get("text", "")) for p in parts).strip()
+            if raw:
+                return raw, model
+        except Exception as exc:
+            print(f"[GEMINI TEXT ERROR] {model}: {exc}")
+            if "API key" in str(exc) or "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
+                break
+    return None, None
+
+
+def _finalize_html_document(raw_html: str) -> str:
+    html = str(raw_html or "").strip()
+    html = re.sub(r"^```(?:html)?\s*", "", html, flags=re.IGNORECASE)
+    html = re.sub(r"\s*```\s*$", "", html).strip()
+    m_start = re.search(r"<!doctype\s+html|<html[\s>]", html, flags=re.IGNORECASE)
+    if m_start and m_start.start() > 0:
+        html = html[m_start.start():]
+    m_end = re.search(r"</html\s*>", html, flags=re.IGNORECASE)
+    if m_end:
+        html = html[: m_end.end()]
+    elif re.search(r"<html[\s>]", html, flags=re.IGNORECASE):
+        if len(re.findall(r"<script[\s>]", html, flags=re.IGNORECASE)) > len(re.findall(r"</script\s*>", html, flags=re.IGNORECASE)):
+            html += "\n</script>"
+        if not re.search(r"</body\s*>", html, flags=re.IGNORECASE):
+            html += "\n</body>"
+        html += "\n</html>"
+    return html.strip()
+
+
+def _extract_built_website(raw_text: str, fallback_title: str) -> Dict[str, Any]:
+    text = str(raw_text or "").strip()
+    title = fallback_title
+    summary = ""
+    highlights: List[str] = []
+    html = ""
+
+    marker = re.search(r"===\s*HTML\s*===", text, flags=re.IGNORECASE)
+    if marker:
+        before = re.sub(r"===\s*META\s*===", "", text[: marker.start()], flags=re.IGNORECASE).strip()
+        after = text[marker.end():].strip()
+        meta = _parse_json_reply(before)
+        if isinstance(meta, dict):
+            title = str(meta.get("title") or title).strip()
+            summary = str(meta.get("summary") or "").strip()
+            highlights = [str(h) for h in (meta.get("highlights") or [])][:4]
+        html = _finalize_html_document(after)
+
+    if not html:
+        parsed = _parse_json_reply(text)
+        if isinstance(parsed, dict) and parsed.get("html"):
+            html = _finalize_html_document(str(parsed["html"]))
+            title = str(parsed.get("title") or title).strip()
+            summary = str(parsed.get("summary") or "").strip()
+            highlights = [str(h) for h in (parsed.get("highlights") or [])][:4]
+
+    if not html and re.search(r'"html"\s*:\s*"', text, flags=re.IGNORECASE):
+        m_html = re.search(r'"html"\s*:\s*"', text, flags=re.IGNORECASE)
+        if m_html:
+            encoded = re.sub(r'"\s*\}\s*```?\s*$', "", text[m_html.end():], flags=re.DOTALL)
+            decoded = (
+                encoded.replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\t", "\t")
+                .replace('\\"', '"')
+                .replace("\\/", "/")
+                .replace("\\\\", "\\")
+            )
+            html = _finalize_html_document(decoded)
+
+    if not html and re.search(r"<!doctype\s+html|<html[\s>]", text, flags=re.IGNORECASE):
+        html = _finalize_html_document(text)
+
+    return {"title": title, "summary": summary, "highlights": highlights, "html": html}
+
+
 async def _run_research_stage(prompt: str, project_id: Optional[str] = None) -> Dict[str, Any]:
     tool_log = ["🔎 Analyzing Boss request & UX goals"]
     await STATE.broadcast("agent_thought", {"agentId": "pip", "text": "🔎 Researching your exact brief...", "progress": 32})
@@ -868,7 +977,7 @@ async def _run_design_stage(
         res_block = f"Research Brief:\n{research_deliverable or research_summary}\n" if (research_deliverable or research_summary) else ""
         fb_block = f"BOSS REVISION FEEDBACK: {feedback}" if feedback else ""
         u_prompt = f"Boss Request: {prompt}\n{res_block}{fb_block}"
-        data, model_used = await _gemini_json_call(sys_inst, u_prompt, max_tokens=12000)
+        data, model_used = await _gemini_json_call(sys_inst, u_prompt, max_tokens=24576)
         if data:
             title = str(data.get("title") or prompt[:48]).strip()
             images: List[Dict[str, str]] = []
@@ -988,21 +1097,28 @@ async def _run_dev_stage(
             f"You are Byte, Lead Full-Stack Developer at Wai Yan's Office.\n{_OFFICE_LORE}\n"
             "Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> & <script>) "
             "matching 100% of the Boss's request, Pip's research, and Mochi's approved design.\n"
-            "CRITICAL: Never use external image URLs that might break; draw expressive custom INLINE <svg> artwork/selfies/icons directly in the HTML!\n"
-            'Return ONLY valid JSON: {"title": string, "summary": string, "highlights": [string, string, string], "html": "<!doctype html>...</html>"}.'
+            "CRITICAL: Never use external image URLs that might break; draw crisp custom INLINE <svg> artwork/selfies/icons directly in the HTML!\n"
+            "Keep SVG paths clean so the entire HTML finishes cleanly with </script>, </body>, and </html>.\n\n"
+            "OUTPUT FORMAT (follow EXACTLY — do NOT wrap HTML inside JSON!):\n"
+            "===META===\n"
+            '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}\n'
+            "===HTML===\n"
+            "<!DOCTYPE html>\n<html lang=\"en\">\n...complete single-file HTML document...\n</html>"
         )
         r_block = f"Research Brief:\n{research_text[:2000]}\n" if research_text else ""
         d_block = f"Approved Design Spec:\n{design_spec[:2000]}\n" if design_spec else ""
         f_block = f"BOSS REVISION FEEDBACK: {feedback}" if feedback else ""
         u_prompt = f"Boss Request: {prompt}\n{r_block}{d_block}{f_block}"
-        data, model_used = await _gemini_json_call(sys_inst, u_prompt, max_tokens=16384)
-        if data and data.get("html") and "<html" in str(data["html"]).lower():
-            html_code = str(data["html"]).strip()
-            title = str(data.get("title") or title).strip()
-            summary = str(data.get("summary") or "").strip()
-            highlights = [str(h) for h in (data.get("highlights") or [])][:4]
-            tool_log.append(f"✨ Built custom interactive site from scratch with Gemini ({model_used})")
-            backend = f"Live Gemini ({model_used}) + Localhost"
+        raw_text, model_used = await _gemini_text_call(sys_inst, u_prompt, max_tokens=32768)
+        if raw_text:
+            extracted = _extract_built_website(raw_text, title)
+            if extracted["html"] and re.search(r"<(html|body|div|section|main|header)[\s>]", extracted["html"], flags=re.IGNORECASE):
+                html_code = extracted["html"]
+                title = extracted["title"] or title
+                summary = extracted["summary"]
+                highlights = extracted["highlights"]
+                tool_log.append(f"✨ Built custom interactive site from scratch with Gemini ({model_used})")
+                backend = f"Live Gemini ({model_used}) + Localhost"
 
     # 3. Offline fallback ONLY when no Gemini key is set
     if not html_code:

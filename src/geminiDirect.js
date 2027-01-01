@@ -436,7 +436,7 @@ export async function runGeminiDesignMockups({
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
     jsonMode: true,
     temperature: 0.85,
-    maxOutputTokens: 12000,
+    maxOutputTokens: 24576,
   });
 
   const data = parseJsonStrict(text) || {};
@@ -457,7 +457,17 @@ export async function runGeminiDesignMockups({
   const conceptImg = await tryGenerateGeminiConceptImage(apiKey, `${prompt}${feedback ? `. Revision: ${feedback}` : ''}`, title);
   if (conceptImg) images.push(conceptImg);
 
-  const cleanDesktop = sanitizeSvg(data.desktopSvg);
+  let rawDesktopSvg = data.desktopSvg;
+  let rawMobileSvg = data.mobileSvg;
+  if (!rawDesktopSvg && !rawMobileSvg) {
+    // Fallback if huge SVG JSON was truncated: rescue any complete <svg> blocks directly from text
+    const unescaped = text.replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\\//g, '/');
+    const foundSvgs = unescaped.match(/<svg[\s\S]*?<\/svg>/gi) || [];
+    rawDesktopSvg = foundSvgs[0] || '';
+    rawMobileSvg = foundSvgs[1] || '';
+  }
+
+  const cleanDesktop = sanitizeSvg(rawDesktopSvg);
   if (cleanDesktop) {
     images.push({
       title: `Desktop UI Mockup — ${title}`,
@@ -466,7 +476,7 @@ export async function runGeminiDesignMockups({
     });
   }
 
-  const cleanMobile = sanitizeSvg(data.mobileSvg);
+  const cleanMobile = sanitizeSvg(rawMobileSvg);
   if (cleanMobile) {
     images.push({
       title: `Mobile UI Mockup — ${title}`,
@@ -494,6 +504,107 @@ export async function runGeminiDesignMockups({
   };
 }
 
+function unescapeJsonStringFragment(str) {
+  return String(str || '')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\//g, '/')
+    .replace(/\\\\/g, '\\');
+}
+
+function finalizeHtmlDocument(rawHtml) {
+  let html = String(rawHtml || '').trim();
+  // Strip wrapping markdown code fences if present
+  html = html.replace(/^```(?:html)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+
+  // Always start strictly at <!doctype html> or <html so no leading prose/JSON ever renders
+  const docStart = html.search(/<!doctype\s+html|<html[\s>]/i);
+  if (docStart > 0) {
+    html = html.slice(docStart);
+  }
+
+  // Trim anything after closing </html>
+  const endIdx = html.search(/<\/html\s*>/i);
+  if (endIdx !== -1) {
+    html = html.slice(0, endIdx + '</html>'.length);
+  } else if (/<html[\s>]/i.test(html)) {
+    // Gracefully close truncated HTML so the page still renders cleanly
+    const openScripts = (html.match(/<script[\s>]/gi) || []).length;
+    const closeScripts = (html.match(/<\/script\s*>/gi) || []).length;
+    if (openScripts > closeScripts) html += '\n</script>';
+    if (!/<\/body\s*>/i.test(html)) html += '\n</body>';
+    html += '\n</html>';
+  }
+
+  return html.trim();
+}
+
+export function extractBuiltWebsite(rawText, fallbackTitle = 'Live Website') {
+  const text = String(rawText || '').trim();
+  let title = fallbackTitle;
+  let summary = '';
+  let highlights = [];
+  let html = '';
+
+  // 1. Primary format: ===META=== ... ===HTML=== ... (escape-free, never breaks on quotes/scripts!)
+  const htmlMarkerMatch = text.match(/===\s*HTML\s*===/i);
+  if (htmlMarkerMatch) {
+    const markerIdx = htmlMarkerMatch.index;
+    const beforeHtml = text.slice(0, markerIdx).replace(/===\s*META\s*===/i, '').trim();
+    const afterHtml = text.slice(markerIdx + htmlMarkerMatch[0].length).trim();
+
+    const meta = parseJsonStrict(beforeHtml);
+    if (meta) {
+      if (meta.title) title = String(meta.title).trim();
+      if (meta.summary) summary = String(meta.summary).trim();
+      if (Array.isArray(meta.highlights)) highlights = meta.highlights.map(String);
+    }
+    html = finalizeHtmlDocument(afterHtml);
+  }
+
+  // 2. Clean JSON object fallback (in case model still returns JSON)
+  if (!html) {
+    const data = parseJsonStrict(text);
+    if (data && data.html) {
+      html = finalizeHtmlDocument(data.html);
+      if (data.title) title = String(data.title).trim();
+      if (data.summary) summary = String(data.summary).trim();
+      if (Array.isArray(data.highlights)) highlights = data.highlights.map(String);
+    }
+  }
+
+  // 3. Truncated/broken JSON rescue (extracts "html": "..." and unescapes it so raw JSON NEVER renders!)
+  if (!html && /"html"\s*:\s*"/i.test(text)) {
+    const titleM = text.match(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (titleM) title = unescapeJsonStringFragment(titleM[1]).trim() || title;
+    const summaryM = text.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (summaryM) summary = unescapeJsonStringFragment(summaryM[1]).trim();
+    const hlBlock = text.match(/"highlights"\s*:\s*\[([\s\S]*?)\]/);
+    if (hlBlock) {
+      const items = [...hlBlock[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => unescapeJsonStringFragment(m[1]));
+      if (items.length) highlights = items;
+    }
+
+    const htmlKeyMatch = text.match(/"html"\s*:\s*"/i);
+    if (htmlKeyMatch) {
+      let encoded = text.slice(htmlKeyMatch.index + htmlKeyMatch[0].length);
+      // Strip trailing JSON closing quote + brace if present
+      encoded = encoded.replace(/"\s*\}\s*```?\s*$/s, '');
+      const decoded = unescapeJsonStringFragment(encoded);
+      html = finalizeHtmlDocument(decoded);
+    }
+  }
+
+  // 4. Raw HTML anywhere in response (strictly slicing from <!doctype html> / <html>)
+  if (!html && (/<!doctype\s+html/i.test(text) || /<html[\s>]/i.test(text))) {
+    html = finalizeHtmlDocument(text);
+  }
+
+  return { title, summary, highlights, html };
+}
+
 /**
  * 4. Byte — REAL Gemini Full-Stack Interactive Website Builder
  */
@@ -510,16 +621,19 @@ export async function runGeminiBuildWebsite({
     OFFICE_LORE,
     'Build a COMPLETE, STUNNING, genuinely interactive, responsive single-file HTML5 website (inline <style> and inline <script>) matching 100% of the Boss’s exact request, Professor Pip’s research, and Mochi’s approved design palette & spec.',
     'CRITICAL RULES:',
-    '- NEVER use placeholder broken image URLs (no external unsplash/placeholder links that fail). Whenever the site needs portraits, team selfies, icons, product cards, or hero art, craft rich, charming, expressive INLINE <svg> illustrations directly inside the HTML! (For example, if asked for team selfies of our office, draw adorable framed polaroid/selfie SVG portraits of Wai Yan with curly fringe, Barnaby the duck in sunglasses holding boba, Mochi with cat ears & beret, Professor Pip the owl in spectacles & bowtie, and Byte in a yellow beanie & glasses!)',
+    '- NEVER use placeholder broken image URLs (no external unsplash/placeholder links that fail). Whenever the site needs portraits, team selfies, icons, product cards, or hero art, craft crisp, charming, expressive INLINE <svg> illustrations directly inside the HTML! (For example, if asked for team selfies of our office, draw adorable framed polaroid/selfie SVG portraits of Wai Yan with curly fringe, Barnaby the duck in sunglasses holding boba, Mochi with cat ears & beret, Professor Pip the owl in spectacles & bowtie, and Byte in a yellow beanie & glasses!)',
     '- Include real working client-side interactivity in <script> (interactive filters, modal/drawer/lightbox, hover animations, working contact/booking/like/kudos buttons with instant feedback toasts, etc.).',
     '- Make it visually polished, modern, responsive on both desktop and mobile, with clean typography and strong contrast.',
-    '- Return ONLY valid JSON with keys:',
-    '{',
-    '  "title": string,',
-    '  "summary": string (friendly 2-sentence launch summary from Byte to Boss),',
-    '  "highlights": string[] (3-4 crisp bullets describing what you actually built & interactive features to try),',
-    '  "html": string (the COMPLETE raw HTML document starting with <!doctype html> and ending with </html>)',
-    '}',
+    '- Keep SVG paths clean and concise so the entire HTML finishes cleanly with closing </script>, </body>, and </html> tags.',
+    '',
+    'OUTPUT FORMAT (follow this EXACTLY — do NOT wrap HTML inside JSON!):',
+    '===META===',
+    '{"title": "Site Title", "summary": "Friendly 2-sentence launch summary from Byte to Boss", "highlights": ["Bullet 1", "Bullet 2", "Bullet 3"]}',
+    '===HTML===',
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '...complete single-file HTML document...',
+    '</html>',
   ].join('\n');
 
   const userPrompt = [
@@ -538,47 +652,33 @@ export async function runGeminiBuildWebsite({
     preferredModel,
     systemInstruction,
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    jsonMode: true,
+    jsonMode: false,
     temperature: 0.75,
-    maxOutputTokens: 16384,
+    maxOutputTokens: 32768,
   });
 
-  const data = parseJsonStrict(text);
-  let html = '';
-  let title = designData?.title || researchBrief?.title || prompt.slice(0, 48);
-  let summary = '';
-  let highlights = [];
+  const fallbackTitle = designData?.title || researchBrief?.title || prompt.slice(0, 48);
+  const extracted = extractBuiltWebsite(text, fallbackTitle);
 
-  if (data && data.html) {
-    html = String(data.html).trim();
-    title = String(data.title || title).trim();
-    summary = String(data.summary || '').trim();
-    highlights = Array.isArray(data.highlights) ? data.highlights.map(String) : [];
-  } else {
-    // Fallback if model returned raw HTML directly
-    const cleaned = text.replace(/^```(?:html)?\s*|\s*```$/gi, '').trim();
-    if (/<html[\s>]/i.test(cleaned)) {
-      html = cleaned;
-    } else {
-      throw new Error('Gemini did not return valid HTML for the website. Try again or switch to Gemini Helium / Gemini 4 Neon.');
-    }
+  if (!extracted.html || !/<(html|body|div|section|main|header)[\s>]/i.test(extracted.html)) {
+    throw new Error('Gemini did not return valid HTML for the website. Click Update Site to retry or switch to Gemini Helium / Gemini 4 Neon.');
   }
 
   return {
-    title,
+    title: extracted.title,
     summary:
-      summary ||
-      `Built "${title}" live with ${model} matching Mochi's approved design! Interact with the live preview below or open it in a new tab.`,
+      extracted.summary ||
+      `Built "${extracted.title}" live with ${model} matching Mochi's approved design! Interact with the live preview below or open it in a new tab.`,
     highlights:
-      highlights.length > 0
-        ? highlights
+      extracted.highlights.length > 0
+        ? extracted.highlights
         : [
             `Custom-built from scratch by Byte using ${model} for: "${prompt.slice(0, 70)}".`,
             "Implemented Mochi's approved visual palette & responsive layout.",
             'Interactive controls & bespoke inline visuals included — test right inside Boss Mail or pop open in a new tab!',
           ],
-    previewHtml: html,
-    deliverable: html,
+    previewHtml: extracted.html,
+    deliverable: extracted.html,
     files: ['index.html'],
     model,
   };
