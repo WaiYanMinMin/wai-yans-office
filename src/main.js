@@ -125,6 +125,7 @@ const setupCmd = document.getElementById('setup-cmd');
 
 // App State
 let activeAgentId = null;
+let pendingHiddenReplyAgentId = null;
 let selectedEmailId = null;
 let nearbyTarget = null;
 let audioEnabled = true;
@@ -347,11 +348,20 @@ const agyClient = new AntigravityClient({
   onPmAnnouncement(agentId, text) {
     const agent = getAgentById(agentId) || getAgentById('barnaby');
     if (!agent || !text) return;
-    showSubtitle(`${agent.name} (PM)`, text, agent.color, 6200);
-    office.showAgentSpeech(agent.id, text.slice(0, 74), 5600);
     voiceEngine.speak(text, agent.voice, {
-      onStart: () => office.setAgentSpeaking(agent.id, true),
-      onEnd: () => office.setAgentSpeaking(agent.id, false),
+      onStart: ({ durationMs } = {}) => {
+        const displayMs = durationMs ? Math.max(4500, durationMs + 1400) : Math.max(6200, text.length * 68);
+        showSubtitle(`${agent.name} (PM)`, text, agent.color, displayMs);
+        office.showAgentSpeech(agent.id, text.slice(0, 74), displayMs);
+        office.setAgentSpeaking(agent.id, true);
+      },
+      onEnd: () => {
+        office.setAgentSpeaking(agent.id, false);
+        clearTimeout(subtitleTimer);
+        subtitleTimer = setTimeout(() => {
+          subtitleBar.hidden = true;
+        }, 1200);
+      },
     });
   },
   onEmailReceived(email) {
@@ -422,17 +432,33 @@ function updateRosterUI(agentId, state, statusText) {
   }
 }
 
-function renderDockChatLog(agentId) {
+function renderDockChatLog(agentId, { pendingBossText = '', pendingVoice = false } = {}) {
   const agent = getAgentById(agentId);
-  const history = agyClient.getHistory(agentId);
-  if (!history || history.length === 0) {
+  const rawHistory = agyClient.getHistory(agentId) || [];
+  let visibleHistory = rawHistory;
+
+  // Hide the latest agent reply until TTS audio actually begins playing so text & voice appear in sync
+  const isWaitingForVoice = pendingVoice || pendingHiddenReplyAgentId === agentId;
+  if (isWaitingForVoice && visibleHistory.length > 0 && visibleHistory[visibleHistory.length - 1].role === 'model') {
+    visibleHistory = visibleHistory.slice(0, -1);
+  }
+
+  const turns = [...visibleHistory.slice(-8)];
+  if (pendingBossText) {
+    const last = turns[turns.length - 1];
+    if (!last || last.role !== 'user' || last.text !== pendingBossText) {
+      turns.push({ role: 'user', text: pendingBossText });
+    }
+  }
+
+  if (turns.length === 0 && !isWaitingForVoice) {
     dockChatLog.hidden = true;
     dockChatLog.innerHTML = '';
     return;
   }
+
   dockChatLog.hidden = false;
-  dockChatLog.innerHTML = history
-    .slice(-8)
+  const bubblesHtml = turns
     .map((turn) => {
       const isBoss = turn.role === 'user';
       return `
@@ -443,6 +469,17 @@ function renderDockChatLog(agentId) {
       `;
     })
     .join('');
+
+  const waitingHtml = isWaitingForVoice
+    ? `
+      <div class="chat-bubble from-agent is-thinking">
+        <strong>${escapeHtml(agent.name)}</strong>
+        <span>${pendingBossText ? '💭 Thinking...' : '🎙️ Getting ready to speak...'}</span>
+      </div>
+    `
+    : '';
+
+  dockChatLog.innerHTML = bubblesHtml + waitingHtml;
   dockChatLog.scrollTop = dockChatLog.scrollHeight;
 }
 
@@ -500,36 +537,70 @@ async function submitMessageToAgent(agentId, rawText) {
 
   showSubtitle('Boss', cleaned, '#93C5FD', 3200);
   dockStatus.textContent = `${agent.name} is thinking...`;
+  if (activeAgentId === agentId) {
+    renderDockChatLog(agentId, { pendingBossText: cleaned, pendingVoice: true });
+  }
 
   const response = await agyClient.talk(agentId, cleaned);
-  if (!response) return;
-
-  if (activeAgentId === agentId) {
-    renderDockChatLog(agentId);
+  if (!response) {
+    if (activeAgentId === agentId) renderDockChatLog(agentId);
+    return;
   }
 
   const reply = response.voiceReply || 'Got it, Boss!';
+  const finalStatus =
+    response.chatError && response.chatEngine !== 'gemini'
+      ? `Gemini error: ${response.chatError}`
+      : response.action === 'start_project'
+        ? 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte localhost!'
+        : response.action === 'start_task'
+          ? 'On it! Walk back to your office desk and listen for the Boss Mail ding!'
+          : response.chatEngine === 'gemini'
+            ? `Live reply via ${response.chatModel || 'Gemini'} — keep chatting!`
+            : 'Offline demo reply — click "Connect Gemini" above for real human-like AI chat!';
 
-  if (response.chatError && response.chatEngine !== 'gemini') {
-    dockStatus.textContent = `Gemini error: ${response.chatError}`;
-  } else if (response.action === 'start_project') {
-    dockStatus.textContent = 'PM Pipeline launched! Pip → Mochi pictures → Boss Mail approval → Byte localhost!';
-  } else if (response.action === 'start_task') {
-    dockStatus.textContent = 'On it! Walk back to your office desk and listen for the Boss Mail ding!';
-  } else if (response.chatEngine === 'gemini') {
-    dockStatus.textContent = `Live reply via ${response.chatModel || 'Gemini'} — keep chatting!`;
-  } else {
-    dockStatus.textContent = 'Offline demo reply — click "Connect Gemini" above for real human-like AI chat!';
+  // Hold reply text until TTS voice playback actually begins so text, 3D bubble, and voice start in sync!
+  pendingHiddenReplyAgentId = agentId;
+  if (activeAgentId === agentId) {
+    dockStatus.textContent = voiceEngine.hasStudioGeminiVoice()
+      ? `${agent.name} is preparing natural voice...`
+      : `${agent.name} is about to speak...`;
+    renderDockChatLog(agentId, { pendingVoice: true });
   }
 
-  setTimeout(() => {
-    showSubtitle(agent.name, reply, agent.color, 6500);
-    office.showAgentSpeech(agentId, reply, 6000);
-    voiceEngine.speak(reply, agent.voice, {
-      onStart: () => office.setAgentSpeaking(agentId, true),
-      onEnd: () => office.setAgentSpeaking(agentId, false),
-    });
-  }, 350);
+  const revealReplySynced = ({ durationMs } = {}) => {
+    if (pendingHiddenReplyAgentId === agentId) {
+      pendingHiddenReplyAgentId = null;
+    }
+    const displayMs = durationMs ? Math.max(4500, durationMs + 1400) : Math.max(6000, reply.length * 68);
+    if (activeAgentId === agentId) {
+      dockStatus.textContent = finalStatus;
+      renderDockChatLog(agentId);
+    }
+    showSubtitle(agent.name, reply, agent.color, displayMs);
+    office.showAgentSpeech(agentId, reply, displayMs);
+    office.setAgentSpeaking(agentId, true);
+  };
+
+  voiceEngine.speak(reply, agent.voice, {
+    onStart: revealReplySynced,
+    onEnd: () => {
+      office.setAgentSpeaking(agentId, false);
+      clearTimeout(subtitleTimer);
+      subtitleTimer = setTimeout(() => {
+        subtitleBar.hidden = true;
+      }, 1200);
+    },
+    onCancel: () => {
+      if (pendingHiddenReplyAgentId === agentId) {
+        pendingHiddenReplyAgentId = null;
+      }
+      if (activeAgentId === agentId) {
+        dockStatus.textContent = finalStatus;
+        renderDockChatLog(agentId);
+      }
+    },
+  });
 }
 
 // Voice Mic Button (Tap to start speaking for as long as you want; tap again to stop & send!)

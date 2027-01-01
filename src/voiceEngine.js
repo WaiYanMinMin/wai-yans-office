@@ -86,6 +86,7 @@ class VoiceEngine {
     this._currentAudioUrl = null;
     this._abortCtrl = null;
     this._speakToken = 0;
+    this._pendingOnCancel = null;
     this._lastVoiceSource = 'browser';
 
     if (this.supportedTTS) {
@@ -133,6 +134,15 @@ class VoiceEngine {
 
   stopSpeaking() {
     this._speakToken += 1;
+    if (this._pendingOnCancel) {
+      const cancelCb = this._pendingOnCancel;
+      this._pendingOnCancel = null;
+      try {
+        cancelCb();
+      } catch {
+        // ignore
+      }
+    }
     if (this._abortCtrl) {
       try {
         this._abortCtrl.abort();
@@ -538,7 +548,16 @@ class VoiceEngine {
       this._currentAudioUrl = url;
       this._lastVoiceSource = 'gemini';
 
+      let started = false;
       let finished = false;
+      const fireStartOnce = () => {
+        if (started || token !== this._speakToken) return;
+        started = true;
+        this._pendingOnCancel = null;
+        const durMs = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : 0;
+        onStart?.({ source: 'gemini', durationMs: durMs });
+      };
+
       const cleanupAndEnd = () => {
         if (finished) return;
         finished = true;
@@ -552,9 +571,8 @@ class VoiceEngine {
         onEnd?.();
       };
 
-      audio.onplay = () => {
-        if (token === this._speakToken) onStart?.();
-      };
+      audio.onplaying = fireStartOnce;
+      audio.onplay = fireStartOnce;
       audio.onended = () => {
         cleanupAndEnd();
         resolve(true);
@@ -567,7 +585,7 @@ class VoiceEngine {
       audio
         .play()
         .then(() => {
-          // Playback started cleanly
+          fireStartOnce();
         })
         .catch(() => {
           // Autoplay blocked or decode issue — clean up and allow browser fallback
@@ -585,8 +603,10 @@ class VoiceEngine {
 
   _speakWithBrowser(text, voiceCfg, token, { onStart, onEnd }) {
     if (token !== this._speakToken) return;
+    const estMs = Math.min(14000, Math.max(2800, text.length * 68));
     if (!this.ttsEnabled || !this.supportedTTS) {
-      onStart?.();
+      this._pendingOnCancel = null;
+      onStart?.({ source: 'muted', durationMs: estMs });
       setTimeout(() => {
         if (token === this._speakToken) onEnd?.();
       }, Math.min(4500, Math.max(1600, text.length * 42)));
@@ -611,42 +631,57 @@ class VoiceEngine {
       utter.pitch = Math.min(1.08, Math.max(0.94, rawPitch));
       utter.rate = Math.min(1.06, Math.max(0.94, rawRate));
 
+      let started = false;
       let finished = false;
+      const fireStartOnce = () => {
+        if (started || token !== this._speakToken) return;
+        started = true;
+        this._pendingOnCancel = null;
+        onStart?.({ source: 'browser', durationMs: estMs });
+      };
       const finishOnce = () => {
         if (finished) return;
         finished = true;
+        fireStartOnce();
         onEnd?.();
       };
 
-      utter.onstart = () => {
-        if (token === this._speakToken) onStart?.();
-      };
+      utter.onstart = fireStartOnce;
       utter.onend = finishOnce;
       utter.onerror = finishOnce;
 
-      // Safety timer in case headless/sandbox browsers don't fire onend
+      // In headless/sandbox browsers where speechSynthesis.onstart never fires, ensure text still reveals promptly
+      setTimeout(fireStartOnce, 350);
       setTimeout(finishOnce, Math.min(14000, Math.max(2500, text.length * 78)));
       window.speechSynthesis.speak(utter);
     } catch {
-      onStart?.();
+      this._pendingOnCancel = null;
+      onStart?.({ source: 'fallback', durationMs: estMs });
       setTimeout(() => {
         if (token === this._speakToken) onEnd?.();
       }, 2400);
     }
   }
 
-  speak(rawText, voiceCfg = {}, { onStart, onEnd } = {}) {
+  speak(rawText, voiceCfg = {}, { onStart, onEnd, onCancel } = {}) {
     const text = cleanSpeechText(rawText);
-    if (!text) return;
+    if (!text) {
+      onStart?.({ source: 'empty', durationMs: 2000 });
+      onEnd?.();
+      return;
+    }
 
     this.stopSpeaking();
     const token = this._speakToken;
+    this._pendingOnCancel = onCancel || null;
 
     if (!this.ttsEnabled) {
-      onStart?.();
+      this._pendingOnCancel = null;
+      const estMs = Math.min(5500, Math.max(2200, text.length * 48));
+      onStart?.({ source: 'muted', durationMs: estMs });
       setTimeout(() => {
         if (token === this._speakToken) onEnd?.();
-      }, Math.min(4500, Math.max(1600, text.length * 42)));
+      }, estMs);
       return;
     }
 
