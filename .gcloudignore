@@ -9,10 +9,12 @@
 node_modules/
 src/
 public/
-index.html
+/index.html
 vite.config.js
 package-lock.json
 README.md
 *.map
 *.log
 .DS_Store
+!dist/
+!dist/**
