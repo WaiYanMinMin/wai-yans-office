@@ -447,7 +447,7 @@ export class OfficeScene {
     this.clickTargets.push(hitBox);
 
     this.scene.add(deskGroup);
-    this._addCollider(BOSS_DESK_POS.x - 1.45, BOSS_DESK_POS.x + 1.45, BOSS_DESK_POS.z - 0.75, BOSS_DESK_POS.z + 0.75);
+    this._addCollider(BOSS_DESK_POS.x - 1.32, BOSS_DESK_POS.x + 1.32, BOSS_DESK_POS.z - 0.62, BOSS_DESK_POS.z + 0.62);
 
     // Plush Executive Boss Chair
     const chairGroup = new THREE.Group();
@@ -811,14 +811,9 @@ export class OfficeScene {
         if (this.isBossSitting) this.standUpBoss();
         this.conversationAgentId = null;
         this.callbacks.onConversationEnd?.();
-        this.walkTarget = new THREE.Vector3(
-          THREE.MathUtils.clamp(pt.x, -8.4, 8.4),
-          0,
-          THREE.MathUtils.clamp(pt.z, -6.3, 6.4)
-        );
-        this.pendingActionAfterWalk = null;
-        this.clickMarker.position.set(this.walkTarget.x, 0.04, this.walkTarget.z);
-        this.clickMarker.visible = true;
+        const tx = THREE.MathUtils.clamp(pt.x, -8.4, 8.4);
+        const tz = THREE.MathUtils.clamp(pt.z, -6.3, 6.4);
+        this._setWalkPath(tx, tz, null);
       }
     };
 
@@ -837,6 +832,31 @@ export class OfficeScene {
     dom.addEventListener('contextmenu', this._onContextMenu);
   }
 
+  _isInsideBossOffice(x, z) {
+    return x < -1.8 && z < -1.0;
+  }
+
+  _setWalkPath(targetX, targetZ, pendingAction = null) {
+    const bx = this.boss.root.position.x;
+    const bz = this.boss.root.position.z;
+    const startInside = this._isInsideBossOffice(bx, bz);
+    const endInside = this._isInsideBossOffice(targetX, targetZ);
+
+    this.walkQueue = [];
+    // Route smoothly through the open glass doorway whenever entering or exiting the Boss Office
+    if (startInside !== endInside) {
+      this.walkQueue.push(new THREE.Vector3(-2.55, 0, -2.0));
+      if (!endInside) {
+        this.walkQueue.push(new THREE.Vector3(-2.55, 0, -0.1));
+      }
+    }
+    this.walkQueue.push(new THREE.Vector3(targetX, 0, targetZ));
+    this.walkTarget = this.walkQueue.shift();
+    this.pendingActionAfterWalk = pendingAction;
+    this.clickMarker.position.set(targetX, 0.04, targetZ);
+    this.clickMarker.visible = true;
+  }
+
   walkToAgent(agentId) {
     const ent = this.agentEntities.get(agentId);
     if (!ent) return;
@@ -849,10 +869,7 @@ export class OfficeScene {
     // Stand comfortably in front/side of the agent
     const targetZ = z > 0 ? z - 1.45 : z + 1.95;
     const targetX = agentId === 'barnaby' ? x - 1.35 : x;
-    this.walkTarget = new THREE.Vector3(targetX, 0, targetZ);
-    this.pendingActionAfterWalk = { type: 'agent', agentId };
-    this.clickMarker.position.set(targetX, 0.04, targetZ);
-    this.clickMarker.visible = true;
+    this._setWalkPath(targetX, targetZ, { type: 'agent', agentId });
     this.setCameraMode('follow');
   }
 
@@ -863,16 +880,15 @@ export class OfficeScene {
     }
     this.conversationAgentId = null;
     this.callbacks.onConversationEnd?.();
-    this.walkTarget = new THREE.Vector3(BOSS_CHAIR_POS.x + 1.15, 0, BOSS_CHAIR_POS.z + 0.45);
-    this.pendingActionAfterWalk = { type: 'boss_desk' };
-    this.clickMarker.position.set(this.walkTarget.x, 0.04, this.walkTarget.z);
-    this.clickMarker.visible = true;
+    // Open, collider-free spot right beside the executive desk & chair
+    this._setWalkPath(-2.65, -3.45, { type: 'boss_desk' });
     this.setCameraMode('follow');
   }
 
   sitAtBossDesk() {
     this.isBossSitting = true;
     this.walkTarget = null;
+    this.walkQueue = [];
     this.clickMarker.visible = false;
     this.conversationAgentId = null;
     this.boss.root.position.set(BOSS_CHAIR_POS.x, 0.34, BOSS_CHAIR_POS.z + 0.08);
@@ -885,7 +901,9 @@ export class OfficeScene {
   standUpBoss() {
     if (!this.isBossSitting) return;
     this.isBossSitting = false;
-    this.boss.root.position.set(BOSS_CHAIR_POS.x + 1.25, 0, BOSS_CHAIR_POS.z + 0.5);
+    // Guaranteed collider-free exit spot aligned with the Boss Office doorway!
+    this.boss.root.position.set(-2.65, 0, -3.45);
+    this.boss.root.rotation.y = 0;
     this.callbacks.onBossSitChange?.(false);
   }
 
@@ -977,11 +995,22 @@ export class OfficeScene {
 
   _canMoveTo(nx, nz) {
     if (nx < -8.55 || nx > 8.55 || nz < -6.45 || nz > 6.55) return false;
-    const pad = 0.36;
+    const pad = 0.34;
+    const curX = this.boss?.root?.position?.x ?? nx;
+    const curZ = this.boss?.root?.position?.z ?? nz;
     for (const c of this.colliders) {
-      if (nx > c.minX - pad && nx < c.maxX + pad && nz > c.minZ - pad && nz < c.maxZ + pad) {
-        return false;
+      const inNext = nx > c.minX - pad && nx < c.maxX + pad && nz > c.minZ - pad && nz < c.maxZ + pad;
+      if (!inNext) continue;
+      // Safety escape: if Boss is somehow already overlapping this collider, allow moving away from its center
+      const inCur = curX > c.minX - pad && curX < c.maxX + pad && curZ > c.minZ - pad && curZ < c.maxZ + pad;
+      if (inCur) {
+        const cx = (c.minX + c.maxX) * 0.5;
+        const cz = (c.minZ + c.maxZ) * 0.5;
+        const curDist = Math.hypot(curX - cx, curZ - cz);
+        const nextDist = Math.hypot(nx - cx, nz - cz);
+        if (nextDist >= curDist) continue;
       }
+      return false;
     }
     return true;
   }
@@ -1004,6 +1033,10 @@ export class OfficeScene {
     const speed = 4.6;
 
     if (moveX !== 0 || moveZ !== 0) {
+      this.walkTarget = null;
+      this.walkQueue = [];
+      this.clickMarker.visible = false;
+
       // Rotate input relative to camera yaw
       const len = Math.hypot(moveX, moveZ);
       moveX /= len;
@@ -1042,12 +1075,16 @@ export class OfficeScene {
       const dz = this.walkTarget.z - this.boss.root.position.z;
       const dist = Math.hypot(dx, dz);
       if (dist < 0.25) {
-        this.walkTarget = null;
-        this.clickMarker.visible = false;
-        if (this.pendingActionAfterWalk) {
-          const action = this.pendingActionAfterWalk;
-          this.pendingActionAfterWalk = null;
-          this._triggerInteract(action);
+        if (this.walkQueue && this.walkQueue.length > 0) {
+          this.walkTarget = this.walkQueue.shift();
+        } else {
+          this.walkTarget = null;
+          this.clickMarker.visible = false;
+          if (this.pendingActionAfterWalk) {
+            const action = this.pendingActionAfterWalk;
+            this.pendingActionAfterWalk = null;
+            this._triggerInteract(action);
+          }
         }
       } else {
         const stepX = (dx / dist) * speed * dt;
@@ -1064,13 +1101,16 @@ export class OfficeScene {
           moved = true;
         }
         if (!moved) {
-          // Stop gracefully if blocked by obstacle
-          this.walkTarget = null;
-          this.clickMarker.visible = false;
-          if (this.pendingActionAfterWalk) {
-            const action = this.pendingActionAfterWalk;
-            this.pendingActionAfterWalk = null;
-            this._triggerInteract(action);
+          if (this.walkQueue && this.walkQueue.length > 0) {
+            this.walkTarget = this.walkQueue.shift();
+          } else {
+            this.walkTarget = null;
+            this.clickMarker.visible = false;
+            if (this.pendingActionAfterWalk) {
+              const action = this.pendingActionAfterWalk;
+              this.pendingActionAfterWalk = null;
+              this._triggerInteract(action);
+            }
           }
         } else {
           const targetYaw = Math.atan2(dx, dz);

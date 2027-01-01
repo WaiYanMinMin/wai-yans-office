@@ -459,7 +459,7 @@ function openAgentDock(agentId) {
 }
 
 function closeAgentDock(clearCam = true) {
-  if (voiceEngine.isListening) voiceEngine.stopListening();
+  if (voiceEngine.isListening) voiceEngine.cancelListening();
   activeAgentId = null;
   agentDock.hidden = true;
   if (clearCam) {
@@ -510,7 +510,7 @@ async function submitMessageToAgent(agentId, rawText) {
   }, 350);
 }
 
-// Voice Mic Button
+// Voice Mic Button (Tap to start speaking for as long as you want; tap again to stop & send!)
 function toggleMicCapture() {
   if (!activeAgentId) return;
   const targetAgent = activeAgentId;
@@ -526,7 +526,7 @@ function toggleMicCapture() {
   const started = voiceEngine.startListening({
     onInterim(text) {
       commandInput.value = text;
-      showSubtitle('Boss (Speaking...)', text, '#93C5FD', 4000);
+      showSubtitle('Boss (Listening — tap Stop when done)', text, '#93C5FD', 15000);
     },
     onFinal(finalText) {
       commandInput.value = finalText;
@@ -546,7 +546,8 @@ function toggleMicCapture() {
 
   if (started) {
     btnMic.classList.add('listening');
-    micLabel.textContent = 'Listening...';
+    micLabel.textContent = 'Stop & Send';
+    dockStatus.textContent = 'Mic is open — speak as long as you want, then tap Stop & Send (or Space)!';
   }
 }
 

@@ -43,55 +43,96 @@ class VoiceEngine {
       window.speechSynthesis.cancel();
     }
 
+    this.isListening = true;
+    this._userStopped = false;
+    this._cancelled = false;
+    this._accumulatedFinal = '';
+    this._latestInterim = '';
+    this._callbacks = { onInterim, onFinal, onEnd, onError };
+
+    soundEngine.playMicStart();
+    return this._spawnSession(true);
+  }
+
+  _spawnSession(isInitial = false) {
+    if (!this.isListening || this._userStopped || this._cancelled) return false;
+
     const rec = new this.RecognitionCtor();
     rec.lang = 'en-US';
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-    rec.continuous = false;
+    rec.continuous = true;
 
-    let finalTranscript = '';
-
-    rec.onstart = () => {
-      this.isListening = true;
-      soundEngine.playMicStart();
-    };
+    let sessionFinal = '';
 
     rec.onresult = (event) => {
       let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      let rebuiltFinal = '';
+      for (let i = 0; i < event.results.length; i++) {
         const res = event.results[i];
         const text = res[0]?.transcript || '';
         if (res.isFinal) {
-          finalTranscript += `${text} `;
+          rebuiltFinal += `${text} `;
         } else {
           interim += text;
         }
       }
-      const combined = (finalTranscript + interim).trim();
-      if (combined) onInterim?.(combined);
+      sessionFinal = rebuiltFinal;
+      this._latestInterim = interim;
+      const combined = `${this._accumulatedFinal} ${sessionFinal} ${interim}`.replace(/\s+/g, ' ').trim();
+      if (combined) this._callbacks?.onInterim?.(combined);
     };
 
     rec.onerror = (event) => {
+      // Ignore harmless pauses/aborts while user hasn't tapped Stop yet
+      if ((event.error === 'no-speech' || event.error === 'aborted') && !this._userStopped && !this._cancelled) {
+        return;
+      }
+      this._userStopped = true;
       this.isListening = false;
+      this.recognition = null;
       const reason =
         event.error === 'not-allowed'
-          ? 'Microphone permission blocked. Allow mic access or type your command below!'
-          : event.error === 'no-speech'
-            ? 'Did not hear anything—try speaking closer to the mic or type below.'
-            : `Voice capture error (${event.error}). You can type below anytime!`;
-      onError?.(reason);
+          ? 'Microphone permission blocked. Allow mic access or type your message below!'
+          : `Voice capture error (${event.error}). You can type below anytime!`;
+      this._callbacks?.onError?.(reason);
+      this._callbacks?.onEnd?.();
     };
 
     rec.onend = () => {
-      const wasListening = this.isListening;
-      this.isListening = false;
-      this.recognition = null;
-      if (wasListening) soundEngine.playMicStop();
-      const cleaned = finalTranscript.trim();
-      if (cleaned) {
-        onFinal?.(cleaned);
+      // Save any finalized text from this session
+      if (sessionFinal.trim()) {
+        this._accumulatedFinal = `${this._accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, ' ').trim();
       }
-      onEnd?.();
+      this.recognition = null;
+
+      // If user did NOT tap Stop yet, Chrome/Edge timed out silently — seamlessly keep listening!
+      if (this.isListening && !this._userStopped && !this._cancelled) {
+        // Commit any trailing interim text before restarting session so nothing is lost
+        if (this._latestInterim.trim()) {
+          this._accumulatedFinal = `${this._accumulatedFinal} ${this._latestInterim}`.replace(/\s+/g, ' ').trim();
+          this._latestInterim = '';
+        }
+        setTimeout(() => {
+          if (this.isListening && !this._userStopped && !this._cancelled) {
+            this._spawnSession(false);
+          }
+        }, 120);
+        return;
+      }
+
+      // User tapped Stop (or cancelled)
+      const fullText = `${this._accumulatedFinal} ${this._latestInterim}`.replace(/\s+/g, ' ').trim();
+      const wasCancelled = this._cancelled;
+      this.isListening = false;
+      this._accumulatedFinal = '';
+      this._latestInterim = '';
+      soundEngine.playMicStop();
+
+      if (!wasCancelled && fullText) {
+        this._callbacks?.onFinal?.(fullText);
+      }
+      this._callbacks?.onEnd?.();
     };
 
     this.recognition = rec;
@@ -99,21 +140,54 @@ class VoiceEngine {
       rec.start();
       return true;
     } catch {
-      this.isListening = false;
-      onError?.('Could not start microphone. Type your command below!');
+      if (isInitial) {
+        this.isListening = false;
+        this.recognition = null;
+        this._callbacks?.onError?.('Could not start microphone. Type your message below!');
+      }
       return false;
     }
   }
 
   stopListening() {
+    if (!this.isListening) return;
+    this._userStopped = true;
+    this._cancelled = false;
     if (this.recognition) {
       try {
         this.recognition.stop();
       } catch {
-        // Ignore already-stopped recognition
+        // If already stopped between restarts, flush immediately
+        const fullText = `${this._accumulatedFinal} ${this._latestInterim}`.replace(/\s+/g, ' ').trim();
+        this.isListening = false;
+        this.recognition = null;
+        soundEngine.playMicStop();
+        if (fullText) this._callbacks?.onFinal?.(fullText);
+        this._callbacks?.onEnd?.();
       }
+    } else {
+      const fullText = `${this._accumulatedFinal} ${this._latestInterim}`.replace(/\s+/g, ' ').trim();
+      this.isListening = false;
+      soundEngine.playMicStop();
+      if (fullText) this._callbacks?.onFinal?.(fullText);
+      this._callbacks?.onEnd?.();
     }
+  }
+
+  cancelListening() {
+    if (!this.isListening) return;
+    this._cancelled = true;
+    this._userStopped = true;
     this.isListening = false;
+    if (this.recognition) {
+      try {
+        this.recognition.abort();
+      } catch {
+        // ignore
+      }
+      this.recognition = null;
+    }
+    this._callbacks?.onEnd?.();
   }
 
   _pickVoice(preferNames = []) {
