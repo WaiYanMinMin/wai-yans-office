@@ -394,9 +394,7 @@ export class AntigravityClient {
     }, 2200);
     this._addTimer('byte', () => {
       const built = buildInteractiveWebsite(project.prompt, project.design, feedback);
-      const blob = new Blob([built.previewHtml], { type: 'text/html' });
-      const blobUrl = URL.createObjectURL(blob);
-      project.dev = { ...built, previewUrl: blobUrl };
+      project.dev = { ...built };
       project.stage = 'live_preview';
       this.handlers.onAgentState?.('byte', 'idle', 'Live website in Boss Mail!', 100);
       this.handlers.onAgentState?.('barnaby', 'coordinating', 'Site live! Ready to ship', 95);
@@ -407,7 +405,6 @@ export class AntigravityClient {
         prompt: project.prompt,
         summary: built.summary,
         highlights: built.highlights,
-        previewUrl: blobUrl,
         previewLabel: 'Interactive Live Website Preview',
         previewHtml: built.previewHtml,
         deliverable: built.deliverable,
@@ -460,13 +457,11 @@ export class AntigravityClient {
         });
       } else if (agent.id === 'byte') {
         const built = buildInteractiveWebsite(prompt, null, feedback);
-        const blobUrl = URL.createObjectURL(new Blob([built.previewHtml], { type: 'text/html' }));
         email = this._makeEmail('byte', {
           subject: `Live Website Ready: ${built.blueprint.brand}`,
           prompt,
           summary: built.summary,
           highlights: built.highlights,
-          previewUrl: blobUrl,
           previewLabel: 'Interactive Live Website Preview',
           previewHtml: built.previewHtml,
           deliverable: built.deliverable,
@@ -684,8 +679,7 @@ export class AntigravityClient {
         feedback,
       });
 
-      const blobUrl = URL.createObjectURL(new Blob([built.previewHtml], { type: 'text/html' }));
-      project.dev = { ...built, previewUrl: blobUrl };
+      project.dev = { ...built };
       project.stage = 'live_preview';
       this.handlers.onAgentState?.('byte', 'idle', 'Live website in Boss Mail!', 100);
       this.handlers.onAgentState?.('barnaby', 'coordinating', 'Site live! Ready to ship', 95);
@@ -696,7 +690,6 @@ export class AntigravityClient {
         prompt: project.prompt,
         summary: built.summary,
         highlights: built.highlights,
-        previewUrl: blobUrl,
         previewHtml: built.previewHtml,
         deliverable: built.deliverable,
         files: built.files,
@@ -767,13 +760,11 @@ export class AntigravityClient {
           prompt,
           feedback,
         });
-        const blobUrl = URL.createObjectURL(new Blob([built.previewHtml], { type: 'text/html' }));
         email = this._makeEmail('byte', {
           subject: `Live Website Ready: ${built.title}`,
           prompt,
           summary: built.summary,
           highlights: built.highlights,
-          previewUrl: blobUrl,
           previewHtml: built.previewHtml,
           deliverable: built.deliverable,
           files: built.files,

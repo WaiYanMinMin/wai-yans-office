@@ -237,6 +237,27 @@
       </div>
     </dialog>
 
+    <!-- Fullscreen Sandboxed Website Preview (<dialog> — isolated opaque origin, cannot read localStorage) -->
+    <dialog id="site-preview-dialog" closedby="any" aria-labelledby="site-preview-title" class="office-dialog site-preview-dialog">
+      <div class="dialog-chrome">
+        <div class="chrome-left">
+          <span class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <h1 id="site-preview-title" class="dialog-title">Live Interactive Website Preview</h1>
+        </div>
+        <form method="dialog">
+          <button type="submit" class="icon-close-btn" aria-label="Close website preview">✕</button>
+        </form>
+      </div>
+      <div class="site-preview-body">
+        <iframe
+          id="fullscreen-site-iframe"
+          class="fullscreen-preview-iframe"
+          title="Fullscreen Sandboxed Website Preview"
+          sandbox="allow-scripts allow-forms"
+        ></iframe>
+      </div>
+    </dialog>
+
     <!-- Gemini API Key & Studio Settings Modal -->
     <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title" class="office-dialog settings-dialog">
       <div class="dialog-chrome">

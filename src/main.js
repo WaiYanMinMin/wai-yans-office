@@ -5,11 +5,6 @@ import { OfficeScene } from './officeScene.js';
 import { soundEngine } from './soundEngine.js';
 import { voiceEngine } from './voiceEngine.js';
 
-// Modern Web Guidance: feature-detect popover support and conditionally polyfill only if missing
-if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
-  import('https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js').catch(() => {});
-}
-
 // Modern Web Guidance: fallback light-dismiss for <dialog closedby="any"> when browser lacks closedBy
 function installDialogLightDismissFallback() {
   if ('closedBy' in HTMLDialogElement.prototype) return;
@@ -104,6 +99,10 @@ const lightboxTitle = document.getElementById('lightbox-title');
 const lightboxImg = document.getElementById('lightbox-img');
 const lightboxCaption = document.getElementById('lightbox-caption');
 
+const sitePreviewDialog = document.getElementById('site-preview-dialog');
+const sitePreviewTitle = document.getElementById('site-preview-title');
+const fullscreenSiteIframe = document.getElementById('fullscreen-site-iframe');
+
 const settingsDialog = document.getElementById('settings-dialog');
 const settingsStatusBanner = document.getElementById('settings-status-banner');
 const settingsModeTitle = document.getElementById('settings-mode-title');
@@ -137,6 +136,16 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function sanitizeHexColor(hex, fallback = '#2EB89B') {
+  const s = String(hex ?? '').trim();
+  return /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ? s : fallback;
+}
+
+function sanitizeImageUrl(url) {
+  const s = String(url ?? '').trim();
+  return /^data:image\/(?:svg\+xml|png|jpe?g|webp|gif)[;,]/i.test(s) ? s : '';
 }
 
 function showSubtitle(speaker, text, accentColor = '#FFD166', durationMs = 5400) {
@@ -777,10 +786,10 @@ function renderInbox() {
     const swatchesHtml =
       Array.isArray(active.palette) && active.palette.length > 0
         ? `<div class="palette-strip">${active.palette
-            .map(
-              (s) =>
-                `<span class="swatch-chip"><span class="swatch-dot" style="background:${escapeHtml(s.hex)}"></span>${escapeHtml(s.name)} <code>${escapeHtml(s.hex)}</code></span>`
-            )
+            .map((s) => {
+              const safeHex = sanitizeHexColor(s.hex);
+              return `<span class="swatch-chip"><span class="swatch-dot" style="background:${safeHex}"></span>${escapeHtml(s.name)} <code>${escapeHtml(safeHex)}</code></span>`;
+            })
             .join('')}</div>`
         : '';
 
@@ -795,7 +804,7 @@ function renderInbox() {
             .map(
               (img, idx) => `
             <button type="button" class="mockup-card" data-img-index="${idx}">
-              <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.title)}" loading="lazy" />
+              <img src="${escapeHtml(sanitizeImageUrl(img.url))}" alt="${escapeHtml(img.title)}" loading="lazy" />
               <div class="mockup-card-meta">
                 <strong>${escapeHtml(img.title)}</strong>
                 <small>${escapeHtml(img.caption || '')}</small>
@@ -809,20 +818,20 @@ function renderInbox() {
     `;
   }
 
-  // Byte Live Interactive Website Preview
+  // Byte Live Interactive Website Preview (strictly sandboxed opaque origin — cannot access localStorage)
   let livePreviewHtml = '';
-  if (active.previewUrl || active.previewHtml) {
+  if (active.previewHtml) {
     livePreviewHtml = `
       <section class="live-preview-card" aria-label="Live Website Preview">
         <div class="preview-toolbar">
-          <a id="btn-open-live-site" class="preview-url-pill" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer">
-            🌐 Live Interactive Website Preview ↗
-          </a>
+          <button id="btn-open-live-site" type="button" class="preview-url-pill" style="cursor:pointer;">
+            🌐 Sandboxed Interactive Preview ⛶
+          </button>
           <div class="preview-controls">
             <button id="btn-vp-desktop" type="button" class="btn-chip ${previewViewportMode === 'desktop' ? 'btn-primary' : ''}">🖥️ Desktop</button>
             <button id="btn-vp-mobile" type="button" class="btn-chip ${previewViewportMode === 'mobile' ? 'btn-primary' : ''}">📱 Mobile</button>
-            ${active.previewHtml ? `<button id="btn-download-site" type="button" class="btn-chip">⬇️ Download HTML</button>` : ''}
-            <a class="btn-chip btn-success" href="${escapeHtml(active.previewUrl || '#')}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open New Tab ↗</a>
+            <button id="btn-download-site" type="button" class="btn-chip">⬇️ Download HTML</button>
+            <button id="btn-fullscreen-site" type="button" class="btn-chip btn-success">⛶ Fullscreen</button>
           </div>
         </div>
         <div class="preview-stage">
@@ -830,7 +839,7 @@ function renderInbox() {
             id="live-site-iframe"
             class="preview-iframe ${previewViewportMode === 'mobile' ? 'is-mobile' : ''}"
             title="Live Preview of ${escapeHtml(active.subject)}"
-            sandbox="allow-scripts allow-forms allow-same-origin"
+            sandbox="allow-scripts allow-forms"
           ></iframe>
         </div>
       </section>
@@ -870,7 +879,7 @@ function renderInbox() {
   inboxDetail.innerHTML = `
     <div class="email-header-card">
       <div class="email-sender-wrap">
-        <div class="email-avatar" style="background:${agent?.color || '#3B6EA5'}">${escapeHtml((agent?.name || 'A')[0])}</div>
+        <div class="email-avatar" style="background:${sanitizeHexColor(agent?.color, '#3B6EA5')}">${escapeHtml((agent?.name || 'A')[0])}</div>
         <div>
           <h2>${escapeHtml(active.subject)}</h2>
           <div class="email-meta">
@@ -885,7 +894,7 @@ function renderInbox() {
 
     ${renderPipelineStepper(active)}
 
-    <div class="email-summary-card" style="border-left-color:${agent?.color || '#2EB89B'}">
+    <div class="email-summary-card" style="border-left-color:${sanitizeHexColor(agent?.color, '#2EB89B')}">
       ${escapeHtml(active.summary)}
     </div>
 
@@ -911,15 +920,23 @@ function renderInbox() {
     </div>
   `;
 
-  // Wire iframe src / srcdoc safely
+  // Wire strictly sandboxed iframe srcdoc
   const iframe = document.getElementById('live-site-iframe');
-  if (iframe) {
-    if (active.previewHtml) {
-      iframe.srcdoc = active.previewHtml;
-    } else if (active.previewUrl) {
-      iframe.src = active.previewUrl;
-    }
+  if (iframe && active.previewHtml) {
+    iframe.srcdoc = active.previewHtml;
   }
+
+  // Wire fullscreen strictly sandboxed preview dialog
+  const openFullscreenPreview = () => {
+    if (!active.previewHtml || !sitePreviewDialog || !fullscreenSiteIframe) return;
+    sitePreviewTitle.textContent = active.subject || 'Live Interactive Website Preview';
+    fullscreenSiteIframe.srcdoc = active.previewHtml;
+    if (!sitePreviewDialog.open) {
+      sitePreviewDialog.showModal();
+    }
+  };
+  document.getElementById('btn-open-live-site')?.addEventListener('click', openFullscreenPreview);
+  document.getElementById('btn-fullscreen-site')?.addEventListener('click', openFullscreenPreview);
 
   // Wire Desktop / Mobile viewport toggles
   document.getElementById('btn-vp-desktop')?.addEventListener('click', () => {
@@ -950,7 +967,8 @@ function renderInbox() {
     card.addEventListener('click', () => {
       const idx = Number(card.dataset.imgIndex);
       const img = active.images?.[idx];
-      if (img) openImageLightbox(img.url, img.title, img.caption);
+      const safeUrl = img ? sanitizeImageUrl(img.url) : '';
+      if (img && safeUrl) openImageLightbox(safeUrl, img.title, img.caption);
     });
   });
 
@@ -1005,9 +1023,12 @@ toastOpenBtn.addEventListener('click', () => {
 });
 
 // Flush deferred toast & clear dialog returnValue (Modern Web Guidance)
-[inboxDialog, settingsDialog, imageLightbox].forEach((dlg) => {
+[inboxDialog, settingsDialog, imageLightbox, sitePreviewDialog].filter(Boolean).forEach((dlg) => {
   dlg.addEventListener('close', () => {
     dlg.returnValue = '';
+    if (dlg === sitePreviewDialog && fullscreenSiteIframe) {
+      fullscreenSiteIframe.srcdoc = '';
+    }
     if (pendingToastEmail && !document.querySelector('dialog[open]')) {
       const next = pendingToastEmail;
       pendingToastEmail = null;

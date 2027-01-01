@@ -23,18 +23,28 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function sendFile(res, filePath, isHashedAsset) {
+function buildHeaders(filePath, isHashedAsset) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const headers = {
+  return {
     'Content-Type': contentType,
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), geolocation=(), payment=(), microphone=(self)',
+    'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'self';",
     'Cache-Control': isHashedAsset
       ? 'public, max-age=31536000, immutable'
       : 'no-cache, max-age=0, must-revalidate',
   };
-  res.writeHead(200, headers);
+}
+
+function sendFile(res, filePath, isHashedAsset, headOnly = false) {
+  res.writeHead(200, buildHeaders(filePath, isHashedAsset));
+  if (headOnly) {
+    res.end();
+    return;
+  }
   createReadStream(filePath).pipe(res);
 }
 
@@ -63,28 +73,18 @@ const server = http.createServer((req, res) => {
 
   const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const candidate = path.resolve(DIST_DIR, relativePath);
+  const headOnly = req.method === 'HEAD';
 
   if (candidate.startsWith(DIST_DIR + path.sep) && existsSync(candidate) && statSync(candidate).isFile()) {
     const isHashedAsset = relativePath.startsWith('assets/');
-    if (req.method === 'HEAD') {
-      const ext = path.extname(candidate).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      res.end();
-      return;
-    }
-    sendFile(res, candidate, isHashedAsset);
+    sendFile(res, candidate, isHashedAsset, headOnly);
     return;
   }
 
   // SPA fallback to dist/index.html for clean routes
   const indexFile = path.join(DIST_DIR, 'index.html');
   if (existsSync(indexFile)) {
-    if (req.method === 'HEAD') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end();
-      return;
-    }
-    sendFile(res, indexFile, false);
+    sendFile(res, indexFile, false, headOnly);
     return;
   }
 

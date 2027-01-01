@@ -463,10 +463,13 @@ class VoiceEngine {
             }
           } else {
             // Legacy gemini-2.5-flash-preview-tts via generateContent
-            const url = `${GEMINI_MODELS_BASE}/${encodeURIComponent(candidate.id)}:generateContent?key=${encodeURIComponent(this.geminiApiKey)}`;
+            const url = `${GEMINI_MODELS_BASE}/${encodeURIComponent(candidate.id)}:generateContent`;
             const res = await fetch(url, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': this.geminiApiKey,
+              },
               signal,
               body: JSON.stringify({
                 contents: [{ parts: [{ text: `Speak naturally in a ${style}: ${text}` }] }],
